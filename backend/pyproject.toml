@@ -4,12 +4,17 @@ version = "0.1.0"
 description = "Self-hostable, multi-tenant webhook delivery platform"
 license = "MIT"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=5.0",
+    "pytest-asyncio>=0.24",
     "ruff>=0.8",
     "mypy>=1.13",
     "import-linter>=2.1",
@@ -26,7 +31,7 @@ packages = ["src/webhooks"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "migrations"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "N"]
@@ -45,6 +50,8 @@ packages = ["webhooks"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+asyncio_mode = "auto"  # async tests and fixtures need no marker
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 source = ["webhooks"]

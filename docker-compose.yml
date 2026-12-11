@@ -1,5 +1,8 @@
-# Local stack. M1 runs PostgreSQL only; the api, worker, caddy and partitions services
+# Local stack. PostgreSQL only for now; the api, worker, caddy and partitions services
 # arrive with milestones M2–M5 (design C.7.3). Start with: docker compose up -d
+# shortcut: POSTGRES_USER (webhook_owner) is a superuser in this image, which is fine for local
+# development; make the owner a plain role before any shared or hosted deployment (M7).
+# The role script runs only on an empty volume: after pulling M2, run docker compose down -v once.
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,10 +10,14 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-webhooks}
       POSTGRES_USER: ${POSTGRES_USER:-webhook_owner}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      WEBHOOK_APP_PASSWORD: ${WEBHOOK_APP_PASSWORD:?set WEBHOOK_APP_PASSWORD in .env}
+      WEBHOOK_WORKER_PASSWORD: ${WEBHOOK_WORKER_PASSWORD:?set WEBHOOK_WORKER_PASSWORD in .env}
     ports:
       - "127.0.0.1:5432:5432"   # bound to localhost only, never to the network
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # creates webhook_app, webhook_worker and webhook_lookup on first start (C.5.4)
+      - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s

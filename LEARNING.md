@@ -22,6 +22,9 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 12 | IDs: ULIDs, Crockford base32, bit shifts, `secrets` | `core/ids.py` | ☐ | ☐ | |
 | 13 | JSON in depth: `Decimal` parsing, escapes, UTF-16 order, RFC 8785, float printing | `domain/payload_envelope.py`, `domain/fingerprint.py` | ☐ | ☐ | |
 | 14 | Hashing and MACs: SHA-256, HMAC, Base64, Standard Webhooks signatures | `domain/fingerprint.py`, `security/signing.py` | ☐ | ☐ | |
+| 15 | SQL tables: types, CHECK, composite foreign keys, partial indexes, range partitioning | `migrations/versions/0001_*` | ☐ | ☐ | |
+| 16 | PostgreSQL roles and privileges: GRANT, column grants, schemas, BYPASSRLS | `infra/postgres/init-roles.sh`, `0001_*` | ☐ | ☐ | |
+| 17 | Alembic migrations; asyncpg; async tests with pytest-asyncio | `migrations/env.py`, `tests/integration/db/` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -41,10 +44,16 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/domain/fingerprint.py` | RFC 8785 + SHA-256 idempotency fingerprint (DR-06) | 13, 14 | ☐ | ☐ |
 | `backend/src/webhooks/security/signing.py` | Standard Webhooks `v1` header (FR-DEL-01, FR-SEC-04) | 14 | ☐ | ☐ |
 | `backend/src/webhooks/domain/ports.py` | `UnitOfWork` and `KeyProvider` Protocols (C.3) | 2, 10 | ☐ | ☐ |
+| `infra/postgres/init-roles.sh` | Creates `webhook_app`, `webhook_worker`, `webhook_lookup` (C.5.4) | 9, 16 | ☐ | ☐ |
+| `backend/migrations/env.py` | Runs migrations as the owner role | 17 | ☐ | ☐ |
+| `backend/migrations/versions/0001_schema_and_grants.py` | 15 tables, 11 indexes, DB-16 grants | 15, 16 | ☐ | ☐ |
+| `backend/tests/integration/db/` | Permission and constraint tests on real PostgreSQL (C.5.9) | 6, 16, 17 | ☐ | ☐ |
 
 ## Open questions
 
 - Repository ports are added with the service that first calls them (M3–M5), not up front: confirm in the SDLC record.
+
+- DB-16 gives the worker DELETE without SELECT on some tables, but `DELETE … WHERE col = …` also needs SELECT on `col`: settle when the maintenance queries are written (M6).
 
 ## Weak spots
 

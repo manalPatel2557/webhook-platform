@@ -1,8 +1,8 @@
 .PHONY: lint typecheck contracts test check
 
 lint:
-	ruff check src tests
-	ruff format --check src tests
+	ruff check src tests migrations
+	ruff format --check src tests migrations
 
 typecheck:
 	mypy

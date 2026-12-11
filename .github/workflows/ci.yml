@@ -11,6 +11,23 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:  # real PostgreSQL 16 for the database tests (design C.5.9)
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: webhooks
+          POSTGRES_USER: webhook_owner
+          POSTGRES_PASSWORD: ci-owner
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U webhook_owner -d webhooks"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      # throwaway passwords for the CI-only database
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:ci-owner@localhost:5432/webhooks
+      WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app:ci-app@localhost:5432/webhooks
+      WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker:ci-worker@localhost:5432/webhooks
     defaults:
       run:
         working-directory: backend
@@ -23,10 +40,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+      - name: Create database roles
+        run: sh ../infra/postgres/init-roles.sh
+        env:
+          PGHOST: localhost
+          PGPASSWORD: ci-owner
+          POSTGRES_USER: webhook_owner
+          POSTGRES_DB: webhooks
+          WEBHOOK_APP_PASSWORD: ci-app
+          WEBHOOK_WORKER_PASSWORD: ci-worker
       - name: Lint
         run: |
-          ruff check src tests
-          ruff format --check src tests
+          ruff check src tests migrations
+          ruff format --check src tests migrations
       - name: Type check
         run: mypy
       - name: Import contracts

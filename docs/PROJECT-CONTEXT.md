@@ -67,7 +67,7 @@ Also in V1.0:
 | Milestone | Scope | Exit check | State |
 | --- | --- | --- | --- |
 | M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Done** (see 4.3) |
-| M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | Next |
+| M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | **In progress:** block 1 done (roles, migration 0001, grants, CI PostgreSQL); next RLS and lookup functions |
 | M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | — |
 | M4 | Ingestion (route 27) | Idempotency and concurrency tests | — |
 | M5 | Worker: claim, attempt start, renew, record, chaos receiver | C.5.9 and C.6.4 queue tests, including four workers and deadlock tests | — |
@@ -84,6 +84,8 @@ Also in V1.0:
 - **Commit 3, M1 gaps:** `core/ids.py` (prefixed Crockford ULIDs, DB-01); `domain/payload_envelope.py` (exact envelope bytes, `Decimal` digits kept, FR-ING-06, DB-07); `domain/fingerprint.py` (RFC 8785 + SHA-256, DR-06, tested with the RFC's own examples); `security/signing.py` (`v1` header, one signature per active secret, tested with the Standard Webhooks reference vector); `domain/ports.py` with `UnitOfWork` and `KeyProvider` only.
 
 **Scope note:** the repository Protocols listed in design C.3 are added to `domain/ports.py` with the service that first calls them (M3–M5), so their records are designed against real use.
+
+- **M2 block 1:** `infra/postgres/init-roles.sh` creates the roles (cluster-wide, so outside Alembic); migration `0001` creates schemas, the 15 tables, the 11 C.5.7 indexes and the DB-16 grants; 22 database tests run as `webhook_app` and `webhook_worker` against PostgreSQL 16, locally and in CI. Migrations are forward-only. Locally, run `docker compose down -v` once so the role script runs.
 
 ### 4.4 DO NOT BUILD YET: V1.1 (15 Musts), after V1.0
 

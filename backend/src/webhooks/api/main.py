@@ -14,13 +14,15 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.api import errors, middleware
 from webhooks.api.pagination import Cursors
-from webhooks.api.routes.v1 import api_keys, applications, auth, event_types, tenant
+from webhooks.api.routes.v1 import api_keys, applications, auth, endpoints, event_types, tenant
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.security.passwords import Argon2PasswordHasher
+from webhooks.security.ssrf import Resolver, SsrfGuard, system_resolver
 from webhooks.services.api_keys import ApiKeyService
 from webhooks.services.applications import ApplicationService
 from webhooks.services.auth import AuthService
+from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
 from webhooks.services.tenants import TenantService
 
@@ -32,7 +34,7 @@ def _cursor_key() -> bytes:
     return key.encode()
 
 
-def create_app(clock: Clock | None = None) -> FastAPI:
+def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_async_engine(os.environ["WEBHOOK_APP_DATABASE_URL"])
@@ -42,6 +44,9 @@ def create_app(clock: Clock | None = None) -> FastAPI:
         app.state.api_keys = ApiKeyService(uow, now)
         app.state.applications = ApplicationService(uow, now)
         app.state.event_types = EventTypeService(uow, now)
+        dev_mode = os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"  # FR-END-10
+        guard = SsrfGuard(allow_http=dev_mode, resolve=resolve)
+        app.state.endpoints = EndpointService(uow, guard, now)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()
@@ -54,6 +59,7 @@ def create_app(clock: Clock | None = None) -> FastAPI:
     app.include_router(api_keys.router)
     app.include_router(applications.router)
     app.include_router(event_types.router)
+    app.include_router(endpoints.router)
     return app
 
 

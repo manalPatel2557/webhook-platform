@@ -6,9 +6,16 @@ Every error the platform raises on purpose derives from WebhookError and carries
 
 
 class WebhookError(Exception):
-    """An expected failure with a stable, machine-readable code."""
+    """An expected failure with a stable, machine-readable code.
+
+    `details` lists per-field problems, each {"field", "code", "message"} (C.8.3).
+    """
 
     code = "internal_error"
+
+    def __init__(self, message: str = "", details: list[dict[str, str]] | None = None) -> None:
+        super().__init__(message)
+        self.details = details
 
 
 class ConflictError(WebhookError):
@@ -64,3 +71,27 @@ class CursorMismatchError(WebhookError):
     """A valid cursor used with other filters or sort (FR-API-02)."""
 
     code = "cursor_mismatch"
+
+
+class UrlNotAllowedError(WebhookError):
+    """The endpoint URL fails the SSRF checks of FR-END-02; `details` says which."""
+
+    code = "url_not_allowed"
+
+
+class HttpsRequiredError(WebhookError):
+    """An http URL outside development mode (FR-END-10)."""
+
+    code = "https_required"
+
+
+class UnknownEventTypeError(WebhookError):
+    """An event type that is not registered, or archived (DB-02)."""
+
+    code = "unknown_event_type"
+
+
+class QuotaExceededError(WebhookError):
+    """The application already has the maximum number of endpoints (FR-ING-04)."""
+
+    code = "quota_exceeded"

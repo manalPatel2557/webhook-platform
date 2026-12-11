@@ -1,5 +1,6 @@
 """Event types (FR-APP-02, DB-02). The name is the key, so an archived name stays taken."""
 
+import builtins
 from typing import Any
 
 from sqlalchemy import text
@@ -82,3 +83,14 @@ class SqlEventTypeRepository:
             {"name": name},
         )
         return result.first() is not None
+
+    async def unknown(self, names: builtins.list[str]) -> builtins.list[str]:
+        result = await self._conn.execute(
+            text(
+                "SELECT n FROM unnest(CAST(:names AS text[])) AS n WHERE NOT EXISTS"
+                " (SELECT 1 FROM event_types e WHERE e.name = n AND e.archived_at IS NULL)"
+                " ORDER BY n"
+            ),
+            {"names": names},
+        )
+        return list(result.scalars())

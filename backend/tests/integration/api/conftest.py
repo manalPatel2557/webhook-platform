@@ -1,5 +1,6 @@
 """A TestClient on the real app and database, with a clock the test can move."""
 
+import socket
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
@@ -13,6 +14,15 @@ from webhooks.core.ids import new_id
 from ..conftest import _url
 
 PASSWORD = "correct horse battery"
+
+# Fake DNS for endpoint URL checks: tests never touch the network
+DNS = {"hooks.example.com": ["93.184.216.34"], "internal.example.com": ["10.0.0.5"]}
+
+
+async def fake_resolve(host: str, port: int) -> list[str]:
+    if host not in DNS:
+        raise socket.gaierror("no such host")
+    return DNS[host]
 
 
 class MovableClock:
@@ -34,7 +44,8 @@ def client(
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("WEBHOOK_APP_DATABASE_URL", _url("APP", "webhooks_test"))
     monkeypatch.setenv("WEBHOOK_CURSOR_KEY", "test-cursor-key-" + "x" * 32)
-    with TestClient(create_app(clock)) as client:  # runs the lifespan: engine and services
+    # the with block runs the lifespan: engine and services
+    with TestClient(create_app(clock, fake_resolve)) as client:
         yield client
 
 

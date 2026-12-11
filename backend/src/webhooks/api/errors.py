@@ -30,7 +30,11 @@ STATUS = {
     "not_found": 404,
     "method_not_allowed": 405,
     "conflict": 409,
+    "quota_exceeded": 409,
     "unsupported_media_type": 415,
+    "unknown_event_type": 422,
+    "url_not_allowed": 422,
+    "https_required": 422,
     "validation_failed": 422,
     "internal_error": 500,
 }
@@ -65,7 +69,7 @@ def field_name(loc: tuple[int | str, ...]) -> str:
 
 async def _webhook_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, WebhookError)
-    return error_response(request, exc.code, str(exc) or exc.code)
+    return error_response(request, exc.code, str(exc) or exc.code, exc.details)
 
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:

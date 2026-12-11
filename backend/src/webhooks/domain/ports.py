@@ -5,6 +5,7 @@ and pass them in. Each repository port is added with the service that first call
 records are designed against real use. `Clock` is in core.
 """
 
+import builtins
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
@@ -13,6 +14,7 @@ from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
 from webhooks.domain.api_keys import ApiKey, StoredApiKey
 from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
+from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
 
 
@@ -123,6 +125,63 @@ class EventTypeRepository(Protocol):
         """False if there is no unarchived type of that name."""
         ...
 
+    async def unknown(self, names: builtins.list[str]) -> builtins.list[str]:
+        """Those of `names` that are not registered or are archived (DB-02)."""
+        ...
+
+
+class EndpointRepository(Protocol):
+    """Deleted endpoints are invisible to every method except the bulk disable."""
+
+    async def add(self, endpoint: Endpoint) -> None: ...
+
+    async def count_locked(self, application_id: str) -> int:
+        """Non-deleted endpoints of the application, holding its row lock until commit so two
+        creations cannot both pass the quota."""
+        ...
+
+    async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None: ...
+
+    async def list(self, application_id: str, limit: int, after: After) -> list[Endpoint]: ...
+
+    async def update(
+        self,
+        endpoint_id: str,
+        *,
+        url: str | None,
+        description: str | None,
+        set_description: bool,
+        filters: builtins.list[str] | None,
+    ) -> None:
+        """Change what is given; `filters` replaces the whole list."""
+        ...
+
+    async def enable(self, endpoint_id: str) -> None:
+        """Clears the disable fields and the 429 gate."""
+        ...
+
+    async def disable(self, endpoint_id: str, reason: str) -> None: ...
+
+    async def delete(self, endpoint_id: str) -> None:
+        """Marks it deleted and disabled; rows stay for history (C.8.6 Deleting)."""
+        ...
+
+    async def disable_all(self, application_id: str, reason: str) -> builtins.list[str]:
+        """Disables every enabled endpoint of the application; returns their IDs."""
+        ...
+
+
+class JobRepository(Protocol):
+    async def cancel_waiting(self, endpoint_ids: list[str], reason: str) -> int:
+        """Pending and retrying jobs become cancelled; in-flight attempts finish (FR-END-09)."""
+        ...
+
+
+class UrlGuard(Protocol):
+    async def check(self, url: str) -> None:
+        """Raises HttpsRequiredError or UrlNotAllowedError (FR-END-02, FR-END-10)."""
+        ...
+
 
 class AuditLog(Protocol):
     async def append(self, event: AuditEvent) -> None: ...
@@ -154,6 +213,12 @@ class Repositories(Protocol):
 
     @property
     def event_types(self) -> EventTypeRepository: ...
+
+    @property
+    def endpoints(self) -> EndpointRepository: ...
+
+    @property
+    def jobs(self) -> JobRepository: ...
 
 
 class UnitOfWork(Protocol):

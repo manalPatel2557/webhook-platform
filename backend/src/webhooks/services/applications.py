@@ -4,7 +4,9 @@ from webhooks.core.clock import Clock
 from webhooks.core.errors import NotFoundError
 from webhooks.core.ids import new_id
 from webhooks.domain.applications import Application
+from webhooks.domain.endpoints import APPLICATION_ARCHIVED
 from webhooks.domain.ports import After, ApplicationRepository, UnitOfWork
+from webhooks.services.endpoints import disable_and_cancel
 
 
 class ApplicationService:
@@ -44,11 +46,12 @@ class ApplicationService:
             return await self._get(repos.applications, app.id)
 
     async def archive(self, tenant_id: str, ref: str) -> None:
-        # shortcut: endpoints arrive in block 6; archiving then also disables them and
-        # cancels their waiting jobs (C.8.6 Deleting, T9)
+        """Its endpoints are disabled and their waiting jobs cancelled (C.8.6 Deleting, T9)."""
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app = await self._get(repos.applications, ref)
             await repos.applications.archive(app.id)
+            disabled = await repos.endpoints.disable_all(app.id, APPLICATION_ARCHIVED)
+            await disable_and_cancel(repos, disabled)
 
     @staticmethod
     async def _get(applications: ApplicationRepository, ref: str) -> Application:

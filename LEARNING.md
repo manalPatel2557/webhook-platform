@@ -37,6 +37,9 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 27 | Permissive RLS policies are OR'ed: why queries still name the tenant | `db/repositories/memberships.py` | ☐ | ☐ | |
 | 28 | Keyset pagination and HMAC-signed cursors: binding, expiry, ties on equal timestamps | `api/pagination.py` | ☐ | ☐ | |
 | 29 | Authorization: one dependency for API keys and sessions, scope inclusion, constant-time compare | `api/dependencies.py`, `services/auth.py`, `domain/api_keys.py` | ☐ | ☐ | |
+| 30 | SSRF: URL parsing pitfalls, ambiguous IP literals, public vs private ranges, DNS rebinding | `security/ssrf.py`, `tests/security/test_ssrf_bypasses.py` | ☐ | ☐ | |
+| 31 | Row locks for quotas (`SELECT ... FOR UPDATE`), soft delete, cancelling waiting jobs | `db/repositories/endpoints.py`, `services/endpoints.py` | ☐ | ☐ | |
+| 32 | Python scoping trap: a method named `list` shadows the builtin in later annotations | `domain/ports.py` (`builtins.list`) | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -79,6 +82,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/api/routes/v1/applications.py`, `api/schemas/applications.py` | Routes 10–14 | 21, 28, 29 | ☐ | ☐ |
 | `backend/src/webhooks/domain/event_types.py`, `services/event_types.py`, `db/repositories/event_types.py` | Event types: name rule, archive, `include_archived` listing | 17, 28 | ☐ | ☐ |
 | `backend/src/webhooks/api/routes/v1/event_types.py`, `api/schemas/event_types.py` | Routes 15–18 | 21, 28, 29 | ☐ | ☐ |
+| `backend/src/webhooks/security/ssrf.py` | Endpoint URL checks (FR-END-02, FR-END-10) | 30 | ☐ | ☐ |
+| `backend/src/webhooks/domain/endpoints.py`, `services/endpoints.py`, `db/repositories/{endpoints,jobs}.py` | Endpoints, filters, quota, disable and delete with job cancelling | 17, 31 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/endpoints.py`, `api/schemas/endpoints.py` | Routes 19–25 | 21, 28, 29 | ☐ | ☐ |
+| `backend/tests/security/test_ssrf_bypasses.py` | SSRF bypass suite (NFR-SEC-01) | 30 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |

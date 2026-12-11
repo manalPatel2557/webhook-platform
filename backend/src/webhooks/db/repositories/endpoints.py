@@ -1,0 +1,167 @@
+"""Endpoints and their filters (FR-END-01 to 03, 09). Deleted rows stay for history."""
+
+import builtins
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.engine import Row
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from webhooks.domain.endpoints import DELETED, Endpoint
+from webhooks.domain.ports import After
+
+# Fixed queries, chosen in code: SQL is never assembled from pieces (CLAUDE.md)
+_GET = text(
+    "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
+    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " WHERE e.application_id = :app AND e.id = :id AND e.deleted_at IS NULL"
+)
+_FIRST = text(
+    "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
+    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " WHERE e.application_id = :app AND e.deleted_at IS NULL"
+    " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
+)
+_AFTER = text(
+    "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
+    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " WHERE e.application_id = :app AND e.deleted_at IS NULL AND (e.created_at, e.id) < (:at, :id)"
+    " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
+)
+_ADD_FILTERS = text(
+    "INSERT INTO endpoint_filters (tenant_id, endpoint_id, pattern)"
+    " SELECT current_setting('app.tenant_id'), :id, unnest(CAST(:patterns AS text[]))"
+)
+
+
+def _endpoint(row: Row[Any]) -> Endpoint:
+    return Endpoint(
+        id=row.id,
+        application_id=row.application_id,
+        url=row.url,
+        description=row.description,
+        filters=list(row.filters),
+        enabled=row.enabled,
+        disabled_reason=row.disabled_reason,
+        disabled_at=row.disabled_at,
+        last_success_at=row.last_success_at,
+        throttled_until=row.gate_not_before,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class SqlEndpointRepository:
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    async def add(self, endpoint: Endpoint) -> None:
+        await self._conn.execute(
+            text(
+                "INSERT INTO endpoints (tenant_id, id, application_id, url, description,"
+                " created_at, updated_at) VALUES (current_setting('app.tenant_id'), :id, :app,"
+                " :url, :description, :at, :at)"
+            ),
+            {
+                "id": endpoint.id,
+                "app": endpoint.application_id,
+                "url": endpoint.url,
+                "description": endpoint.description,
+                "at": endpoint.created_at,
+            },
+        )
+        await self._conn.execute(_ADD_FILTERS, {"id": endpoint.id, "patterns": endpoint.filters})
+
+    async def count_locked(self, application_id: str) -> int:
+        await self._conn.execute(
+            text("SELECT 1 FROM applications WHERE id = :app FOR UPDATE"), {"app": application_id}
+        )
+        count = await self._conn.scalar(
+            text(
+                "SELECT count(*) FROM endpoints WHERE application_id = :app AND deleted_at IS NULL"
+            ),
+            {"app": application_id},
+        )
+        return int(count or 0)
+
+    async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None:
+        row = (await self._conn.execute(_GET, {"app": application_id, "id": endpoint_id})).first()
+        return _endpoint(row) if row else None
+
+    async def list(self, application_id: str, limit: int, after: After) -> list[Endpoint]:
+        if after is None:
+            result = await self._conn.execute(_FIRST, {"app": application_id, "limit": limit})
+        else:
+            result = await self._conn.execute(
+                _AFTER, {"app": application_id, "limit": limit, "at": after[0], "id": after[1]}
+            )
+        return [_endpoint(row) for row in result]
+
+    async def update(
+        self,
+        endpoint_id: str,
+        *,
+        url: str | None,
+        description: str | None,
+        set_description: bool,
+        filters: builtins.list[str] | None,
+    ) -> None:
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET url = COALESCE(:url, url),"
+                " description = CASE WHEN :set_desc THEN :description ELSE description END,"
+                " updated_at = now() WHERE id = :id"
+            ),
+            {
+                "id": endpoint_id,
+                "url": url,
+                "description": description,
+                "set_desc": set_description,
+            },
+        )
+        if filters is not None:
+            await self._conn.execute(
+                text("DELETE FROM endpoint_filters WHERE endpoint_id = :id"), {"id": endpoint_id}
+            )
+            await self._conn.execute(_ADD_FILTERS, {"id": endpoint_id, "patterns": filters})
+
+    async def enable(self, endpoint_id: str) -> None:
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET enabled = true, disabled_reason = NULL, disabled_at = NULL,"
+                " gate_closed_at = NULL, gate_not_before = NULL, updated_at = now()"
+                " WHERE id = :id"
+            ),
+            {"id": endpoint_id},
+        )
+
+    async def disable(self, endpoint_id: str, reason: str) -> None:
+        # an already disabled endpoint keeps its first reason and time
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET enabled = false, disabled_reason = :reason,"
+                " disabled_at = now(), updated_at = now() WHERE id = :id AND enabled"
+            ),
+            {"id": endpoint_id, "reason": reason},
+        )
+
+    async def delete(self, endpoint_id: str) -> None:
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET deleted_at = now(), enabled = false,"
+                " disabled_reason = :reason, disabled_at = COALESCE(disabled_at, now()),"
+                " updated_at = now() WHERE id = :id"
+            ),
+            {"id": endpoint_id, "reason": DELETED},
+        )
+
+    async def disable_all(self, application_id: str, reason: str) -> builtins.list[str]:
+        result = await self._conn.execute(
+            text(
+                "UPDATE endpoints SET enabled = false, disabled_reason = :reason,"
+                " disabled_at = now(), updated_at = now()"
+                " WHERE application_id = :app AND enabled RETURNING id"
+            ),
+            {"app": application_id, "reason": reason},
+        )
+        return list(result.scalars())

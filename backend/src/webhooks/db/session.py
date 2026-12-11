@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from webhooks.db.repositories.api_keys import SqlApiKeyRepository
 from webhooks.db.repositories.applications import SqlApplicationRepository
 from webhooks.db.repositories.audit import SqlAuditLog
+from webhooks.db.repositories.endpoints import SqlEndpointRepository
 from webhooks.db.repositories.event_types import SqlEventTypeRepository
+from webhooks.db.repositories.jobs import SqlJobRepository
 from webhooks.db.repositories.memberships import SqlMembershipRepository
 from webhooks.db.repositories.sessions import SqlSessionRepository
 from webhooks.db.repositories.tenants import SqlTenantRepository
@@ -31,6 +33,8 @@ class SqlRepositories:
         self.audit = SqlAuditLog(conn)
         self.applications = SqlApplicationRepository(conn)
         self.event_types = SqlEventTypeRepository(conn)
+        self.endpoints = SqlEndpointRepository(conn)
+        self.jobs = SqlJobRepository(conn)
 
 
 class SqlUnitOfWork:

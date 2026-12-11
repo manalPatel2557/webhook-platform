@@ -68,7 +68,7 @@ Also in V1.0:
 | --- | --- | --- | --- |
 | M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Done** (see 4.3) |
 | M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | **Done** (repositories move to the milestone that first uses them; the hourly Compose service arrives with the Dockerfile in M3) |
-| M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | **In progress:** block 1 done (API foundation) |
+| M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | **In progress:** blocks 1–2 done (API foundation; register, login, logout, me) |
 | M4 | Ingestion (route 27) | Idempotency and concurrency tests | — |
 | M5 | Worker: claim, attempt start, renew, record, chaos receiver | C.5.9 and C.6.4 queue tests, including four workers and deadlock tests | — |
 | M6 | Logs and replay (routes 28–32), tenant deletion (route 34), health (route 33) | Remaining V1.0 acceptance criteria | — |
@@ -90,6 +90,7 @@ Also in V1.0:
 - **M2 block 3:** migration `0003` adds the owner-only PL/pgSQL function `maintain_attempt_partitions(today, days_ahead, retention_days)`; `python -m webhooks.cli.admin maintain-partitions` calls it through `db/repositories/partitions.py` and keeps today plus 7 days ahead, dropping partitions whose day ended before `WEBHOOK_RETENTION_DAYS` (1–90, default 30). Until the Compose service exists, run it by hand after `alembic upgrade head`.
 - **M3 plan:** (1) API foundation; (2) register, login, logout, me (routes 1–4) with `UnitOfWork` and the first repositories; (3) tenant and API keys (5–9); (4) applications and signed cursors (10–14); (5) event types (15–18); (6) endpoints, filters, SSRF (19–25); (7) secrets, key provider, encryption (26); (8) Dockerfile and the Compose `api` and hourly `partitions` services.
 - **M3 block 1:** `api/main.py` (`create_app`), `api/errors.py` (the C.8.3 shape for every error, including unhandled ones, with no stack trace), `api/middleware.py` (`req_` request ID, `Cache-Control: no-store`, 415 for non-JSON bodies). `openapi.json` is committed; a test fails if it differs from the app (`make openapi` regenerates it).
+- **M3 block 2:** routes 1–4. `security/passwords.py` (Argon2id), `services/auth.py` (`whs_` tokens stored as SHA-256, 1-hour expiry, dummy hash for unknown emails), `db/session.py` (`SqlUnitOfWork.begin(tenant_id=, user_id=)` as a context manager; this replaced the M1 placeholder port), one repository module per account table, `api/dependencies.py` (bearer session). Tests run end to end through the API on PostgreSQL; services coverage therefore needs the database, so run `make check` with it up. The two `Contained` import contracts now allow indirect imports, so entry points can build security adapters; direct imports of `argon2`, `cryptography` and `httpx` outside `security/` stay forbidden.
 
 ### 4.4 DO NOT BUILD YET: V1.1 (15 Musts), after V1.0
 

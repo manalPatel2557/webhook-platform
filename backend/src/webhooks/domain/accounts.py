@@ -1,0 +1,42 @@
+"""Users, memberships and sessions (FR-AUTH-01, DB-14)."""
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+SESSION_LIFETIME = timedelta(hours=1)  # DB-14
+SESSION_PREFIX = "whs_"  # C.8.2: Authorization: Bearer whs_<token>
+
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+@dataclass(frozen=True)
+class User:
+    id: str
+    email: str
+    password_hash: str
+
+
+@dataclass(frozen=True)
+class Membership:
+    tenant_id: str
+    tenant_name: str
+    role: str
+
+
+@dataclass(frozen=True)
+class StoredSession:
+    user_id: str
+    expires_at: datetime
+    revoked_at: datetime | None
+
+    def is_valid(self, now: datetime) -> bool:
+        return self.revoked_at is None and now < self.expires_at
+
+
+def normalise_email(email: str) -> str:
+    """Lower-case and trim, so `Ann@X.io` and `ann@x.io` are one account (users_email_uq)."""
+    email = email.strip().lower()
+    if len(email) > 254 or not _EMAIL.fullmatch(email):
+        raise ValueError("not a valid email address")
+    return email

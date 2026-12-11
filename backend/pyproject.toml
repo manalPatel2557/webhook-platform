@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg>=0.30",
     "alembic>=1.14",
     "fastapi>=0.115",
+    "argon2-cffi>=23.1",
 ]
 
 [project.optional-dependencies]
@@ -40,7 +41,7 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PT", "N"]
 ignore = ["S101"]  # assert is how pytest checks results
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S311"]  # tests may use non-cryptographic random
+"tests/**" = ["S311", "S105", "S106"]  # tests use non-cryptographic random and fixed test passwords
 
 [tool.mypy]
 strict = true
@@ -122,6 +123,8 @@ source_modules = [
     "webhooks.integrations", "webhooks.observability", "webhooks.api", "webhooks.worker", "webhooks.cli",
 ]
 forbidden_modules = ["cryptography", "argon2"]
+# entry points build security adapters (composition root); only direct imports are banned
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Contained network: only security creates outbound HTTP clients"
@@ -131,3 +134,5 @@ source_modules = [
     "webhooks.integrations", "webhooks.observability", "webhooks.api", "webhooks.worker", "webhooks.cli",
 ]
 forbidden_modules = ["httpx"]
+# entry points build security adapters (composition root); only direct imports are banned
+allow_indirect_imports = true

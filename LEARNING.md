@@ -30,6 +30,9 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 20 | PL/pgSQL, dynamic DDL with `format('%I')`, partition create and drop, `argparse` | `0003_*`, `cli/admin.py` | ☐ | ☐ | |
 | 21 | FastAPI: app factory, exception handlers, middleware, Pydantic validation, OpenAPI, TestClient | `api/` | ☐ | ☐ | |
 | 22 | HTTP API design: status codes, one error shape, request IDs, `Cache-Control`, 415 | `api/errors.py`, `api/middleware.py` | ☐ | ☐ | |
+| 23 | Password storage: Argon2id, salts, PHC strings, timing-safe login, `asyncio.to_thread` | `security/passwords.py`, `services/auth.py` | ☐ | ☐ | |
+| 24 | Bearer session tokens: random tokens, storing only hashes, expiry, revocation | `services/auth.py`, `db/repositories/sessions.py` | ☐ | ☐ | |
+| 25 | Unit of work and dependency injection: ports, adapters, composition root, FastAPI `Depends` | `db/session.py`, `api/main.py`, `api/dependencies.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -56,6 +59,13 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/api/main.py` | Builds the FastAPI app | 21 | ☐ | ☐ |
 | `backend/src/webhooks/api/errors.py` | One error shape for every failure (FR-API-01) | 21, 22 | ☐ | ☐ |
 | `backend/src/webhooks/api/middleware.py` | Request ID, `no-store`, JSON-only bodies (C.8.1) | 21, 22 | ☐ | ☐ |
+| `backend/src/webhooks/domain/accounts.py` | User, membership and session records; email normalisation | 2, 24 | ☐ | ☐ |
+| `backend/src/webhooks/security/passwords.py` | Argon2id hasher | 23 | ☐ | ☐ |
+| `backend/src/webhooks/db/session.py` | `SqlUnitOfWork`: one transaction with tenant and user context | 18, 25 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/{tenants,users,memberships,sessions}.py` | SQL for the account tables | 17, 24 | ☐ | ☐ |
+| `backend/src/webhooks/services/auth.py` | Register, login, authenticate, logout, me | 23, 24, 25 | ☐ | ☐ |
+| `backend/src/webhooks/api/dependencies.py` | Bearer session authentication for routes | 21, 25 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/auth.py`, `api/schemas/` | Routes 1–4 and their request and response models | 21 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |

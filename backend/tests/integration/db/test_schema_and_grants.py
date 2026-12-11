@@ -10,7 +10,7 @@ from asyncpg.exceptions import (
 
 from webhooks.core.ids import new_id
 
-from .conftest import Seed, tenant
+from ..conftest import Seed, tenant
 
 _DENIED = pytest.raises(InsufficientPrivilegeError)
 

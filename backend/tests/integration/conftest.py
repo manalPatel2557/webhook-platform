@@ -20,7 +20,7 @@ from alembic.config import Config
 
 from webhooks.core.ids import new_id
 
-_BACKEND = Path(__file__).parents[3]
+_BACKEND = Path(__file__).parents[2]
 _ROLES = ("OWNER", "APP", "WORKER")
 
 

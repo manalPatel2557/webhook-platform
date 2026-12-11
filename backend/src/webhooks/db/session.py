@@ -1,0 +1,45 @@
+"""UnitOfWork over SQLAlchemy (design C.3, C.5.4).
+
+`begin` opens one transaction and sets the tenant and user context with
+`set_config(..., true)`, which ends with the transaction, so a pooled connection never
+carries one request's tenant into the next.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from webhooks.db.repositories.memberships import SqlMembershipRepository
+from webhooks.db.repositories.sessions import SqlSessionRepository
+from webhooks.db.repositories.tenants import SqlTenantRepository
+from webhooks.db.repositories.users import SqlUserRepository
+
+
+class SqlRepositories:
+    def __init__(self, conn: AsyncConnection) -> None:
+        self.tenants = SqlTenantRepository(conn)
+        self.users = SqlUserRepository(conn)
+        self.memberships = SqlMembershipRepository(conn)
+        self.sessions = SqlSessionRepository(conn)
+
+
+class SqlUnitOfWork:
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    @asynccontextmanager
+    async def begin(
+        self, *, tenant_id: str | None = None, user_id: str | None = None
+    ) -> AsyncIterator[SqlRepositories]:
+        async with self._engine.begin() as conn:  # commits on success, rolls back on error
+            if tenant_id is not None:
+                await conn.execute(
+                    text("SELECT set_config('app.tenant_id', :v, true)"), {"v": tenant_id}
+                )
+            if user_id is not None:
+                await conn.execute(
+                    text("SELECT set_config('app.user_id', :v, true)"), {"v": user_id}
+                )
+            yield SqlRepositories(conn)

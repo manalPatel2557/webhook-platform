@@ -21,8 +21,11 @@ log = logging.getLogger(__name__)
 # C.8.3 status for each code; codes join this table as the routes that raise them are built
 STATUS = {
     "bad_request": 400,
+    "unauthenticated": 401,
+    "invalid_credentials": 401,
     "not_found": 404,
     "method_not_allowed": 405,
+    "conflict": 409,
     "unsupported_media_type": 415,
     "validation_failed": 422,
     "internal_error": 500,

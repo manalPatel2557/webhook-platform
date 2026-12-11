@@ -12,7 +12,7 @@ from webhooks.cli import admin
 from webhooks.core.ids import new_id
 from webhooks.db.repositories.partitions import maintain_attempt_partitions
 
-from .conftest import Seed, _url
+from ..conftest import Seed, _url
 
 _BASE = date(2099, 1, 1)  # far from today, so tests that use now() are unaffected
 

@@ -1,22 +1,81 @@
 """Ports: the interfaces services depend on (design C.3).
 
 Adapters in `db/` and `security/` implement these Protocols; entry points build the adapters
-and pass them in, and unit tests pass in-memory fakes. Only ports whose shape the design
-already fixes are here; each repository port in the C.3 table is added with the service that
-first calls it (M3 to M5), so its records are designed against real use. `Clock` is in core.
+and pass them in. Each repository port is added with the service that first calls it, so its
+records are designed against real use. `Clock` is in core.
 """
 
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from typing import Protocol
+
+from webhooks.domain.accounts import Membership, StoredSession, User
+
+
+class TenantRepository(Protocol):
+    async def add(self, tenant_id: str, name: str) -> None: ...
+
+
+class UserRepository(Protocol):
+    async def get(self, user_id: str) -> User | None: ...
+
+    async def get_by_email(self, email: str) -> User | None: ...
+
+    async def add(self, user: User) -> None:
+        """Raises ConflictError if the email is taken."""
+        ...
+
+
+class MembershipRepository(Protocol):
+    async def add(self, tenant_id: str, user_id: str, role: str) -> None: ...
+
+    async def list_for_user(self, user_id: str) -> list[Membership]:
+        """Memberships in active tenants; needs the user context (DB-10)."""
+        ...
+
+
+class SessionRepository(Protocol):
+    async def add(self, user_id: str, token_hash: bytes, expires_at: datetime) -> None: ...
+
+    async def lookup(self, token_hash: bytes) -> StoredSession | None: ...
+
+    async def revoke(self, token_hash: bytes) -> bool: ...
+
+
+class Repositories(Protocol):
+    """The repositories of one transaction."""
+
+    @property
+    def tenants(self) -> TenantRepository: ...
+
+    @property
+    def users(self) -> UserRepository: ...
+
+    @property
+    def memberships(self) -> MembershipRepository: ...
+
+    @property
+    def sessions(self) -> SessionRepository: ...
 
 
 class UnitOfWork(Protocol):
-    """One database transaction. `begin` is the only place the tenant context is set."""
+    """Opens one transaction; commits when the block ends, rolls back if it raises.
 
-    async def begin(self, tenant_id: str) -> None: ...
+    This is the only place the tenant or user context is set, from the authenticated
+    principal (CLAUDE.md invariant).
+    """
 
-    async def commit(self) -> None: ...
+    def begin(
+        self, *, tenant_id: str | None = None, user_id: str | None = None
+    ) -> AbstractAsyncContextManager[Repositories]: ...
 
-    async def rollback(self) -> None: ...
+
+class PasswordHasher(Protocol):
+    """Argon2id (FR-AUTH-01). Both calls are slow on purpose; run them off the event loop."""
+
+    def hash(self, password: str) -> str: ...
+
+    def verify(self, password_hash: str, password: str) -> bool: ...
 
 
 class KeyProvider(Protocol):

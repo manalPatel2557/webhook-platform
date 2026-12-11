@@ -2,6 +2,8 @@
 
 This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers). The full planning, requirements (RB-1.4) and design (DS-1.5) record is `docs/sdlc/SDLC-record.md`. Read the part you need before changing behaviour; the design is the source of truth.
 
+**Start with `docs/PROJECT-CONTEXT.md`:** what to build now (V1.0), what not to build yet, what is done, and how the author works.
+
 ## How we work
 
 - The author is learning the stack while building. Write code in **small blocks**, each with a short explanation of what it does and why, and the smallest amount of code that does the job.

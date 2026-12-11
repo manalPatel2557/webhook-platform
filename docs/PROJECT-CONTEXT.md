@@ -1,0 +1,123 @@
+# Project context and V1 build scope
+
+Handoff for Claude Code and for any new chat. It summarises everything decided so far, says exactly what to build in V1 and what not to, and records how the author wants to work. The detailed source of truth is `docs/sdlc/SDLC-record.md` (planning, requirements RB-1.4, design DS-1.5). If this file and the SDLC record disagree, the SDLC record wins.
+
+Last updated: 11 December 2026.
+
+---
+
+## 1. Who and why
+
+- **Author:** Manal Patel, a student building three industry-level resume projects to apply for internships. Time is short, so the plan is **build first, study afterwards** (section 6).
+- **The three projects:**
+
+  | # | Project | Domains | State |
+  | --- | --- | --- | --- |
+  | 1 | **webhook-platform** (this repo) | Backend, DevOps, security, distributed systems | Planning, requirements and design done; coding at M1 |
+  | 2 | AI engineering project built on RAG | LLMs, retrieval, evaluation | Problem not chosen yet |
+  | 3 | ML/DL + MLOps + distributed systems, likely real-time fraud detection | Modelling, pipelines, scale | Not started |
+
+- **Fixed constraints:** ₹0 cost (open-source only, no paid cloud, public GitHub repo, demo from the laptop through Cloudflare Tunnel); one developer; 16 GB laptop; Python 3.12, FastAPI, SQLAlchemy 2 async, Alembic, HTTPX, PostgreSQL 16, Docker Compose, GitHub Actions; custom asyncio workers (no Celery); modular monolith with closed layers.
+
+## 2. What the project is
+
+A self-hostable, multi-tenant webhook delivery platform. SaaS companies send events to it through an API; it delivers them to their customers' HTTP endpoints reliably and securely, so one failing customer cannot slow down the rest. It follows the Standard Webhooks specification.
+
+## 3. Decisions already made (do not reopen without a change request)
+
+| Topic | Decision |
+| --- | --- |
+| Baselines | Requirements **RB-1.4** (108 requirements: 67 functional, 27 non-functional, 14 data rules). Design **DS-1.5**. Any change goes through a change request (SDLC record B.16) |
+| CR-01 (accepted) | A 429 pauses the whole endpoint until its `Retry-After` (5 s default); in-flight requests finish; afterwards one request at a time until a request **started after** the pause succeeds; a later 429 may extend the pause, never shorten it |
+| CR-02 (accepted) | Seven editorial fixes to the requirements |
+| CR-03 (accepted) | Signatures: HMAC `v1` by default from V1.0; ed25519 **`v2a`** per endpoint from **V1.1** (FR-SEC-07). `v2a` signs `{endpoint id}.{webhook-id}.{timestamp}.{body}` → SHA-256 → pure ed25519; keys `whsk_` (private, never revealed) and `whpk_` (public). Official libraries do not cover `v2a`, so contract tests use verifiers written from the spec |
+| CR-04 / DB-08 (accepted) | `delivery_attempts` is **partitioned by day** on `started_at` from the first migration; partitions created 7 days ahead and dropped after retention by `cli/admin.py maintain-partitions`, run hourly under the **owner** role (DB-19). No default partition. Unique indexes across partitions are impossible, so "one open attempt per job" and "no repeated attempt number" are kept by the protocol and checked by tests |
+| Queue | PostgreSQL with `FOR NO KEY UPDATE SKIP LOCKED`, 60 s leases renewed every 20 s, fencing tokens, global lock order endpoint → job → attempt (DB-15), no reaper process |
+| Sessions in V1.0 | Opaque 1-hour bearer tokens, stored as SHA-256 hashes (DB-14). Refresh tokens and cookies are V1.1 |
+| Body storage | Exact envelope bytes (`bytea`), never re-serialised (DB-07) |
+| Tenant deletion | `DELETE /v1/tenant` (route 34) marks the tenant `deleting`; maintenance removes rows within 7 days, keeps audit events and a nameless tombstone (DB-17) |
+
+## 4. V1 scope, strictly
+
+V1 ships in two increments. **Build V1.0 now. Do not build anything marked V1.1, Should, Could or Won't until V1.0 is finished and the author says so.**
+
+### 4.1 BUILD NOW: V1.0 (40 Must requirements, milestones M1–M7)
+
+| Group | Requirement IDs | In short |
+| --- | --- | --- |
+| Auth | FR-AUTH-01, FR-AUTH-05 | Register and log in (Argon2id); every request checked against role or key scopes |
+| API keys | FR-KEY-01, 02, 03 | Scoped 256-bit keys shown once; list by prefix; instant revocation with an append-only audit row |
+| Applications | FR-APP-01, 02 | CRUD with optional external ID; registered event types |
+| Endpoints | FR-END-01, 02, 03, 09, 10 | CRUD, enable and disable; SSRF checks at save and send time; filters (`exact`, `prefix.*`, `*`); disable cancels waiting jobs; HTTPS only outside dev mode |
+| Secrets | FR-SEC-01, 04, 06 (local key file) | `whsec_` 32-byte secrets with envelope encryption; versioned signature schemes; key-provider interface with a local master-key file |
+| Ingestion | FR-ING-01 to 06 | Send a message; idempotency keys (24 h, RFC 8785 fingerprint); commit before 202; message + jobs in one transaction; 256 KB limit; `{type, timestamp, data}` envelope |
+| Delivery | FR-DEL-01 to 05, 09, 11 to 14 | Standard Webhooks `v1` signing; 2xx in 15 s is success; long and short retry schedules; dead-lettering; leases with fencing; no redirects; 410 disables; 429 pause (CR-01); retry classes from config; no transaction during HTTP |
+| Logs and replay | FR-LOG-01, 02, 03, 06 | List messages and attempts with error classes; response capture off by default and redacted; replay one message; lists omit bodies, page size ≤ 100 |
+| Operations | FR-OPS-03, 07 | `/healthz` and `/readyz` per process; no secrets in logs |
+| API conventions | FR-API-01, 02, 03 | One error shape; cursors bound to sort and filter (`invalid_cursor`, `cursor_mismatch`); 409 on duplicates |
+
+Also in V1.0:
+- **API routes 1–34** from SDLC record C.8.6 (route 34 is tenant deletion).
+- **Data rules DR-01 to DR-14** (RLS on every tenant table, prefixed ULID IDs, UTC, 30-day retention, daily attempt partitions, backups).
+- **Every non-functional *Gate*** that applies to V1.0 features (C.11.2): security suite, scanners, RLS and roles, encryption, coverage ≥ 80% on `domain/`, `services/`, `security/`, import contracts, JSON logs, `docker compose up` works, `v1` contract tests with the official Python, JavaScript and Go libraries, ₹0 cost.
+- **Performance targets** (NFR-PERF-01 to 04, NFR-REL-03, NFR-SCAL-01) are *measured and published* in M7, not release blockers.
+
+### 4.2 Milestones and their state
+
+| Milestone | Scope | Exit check | State |
+| --- | --- | --- | --- |
+| M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Partly done** (see 4.3) |
+| M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | Next |
+| M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | — |
+| M4 | Ingestion (route 27) | Idempotency and concurrency tests | — |
+| M5 | Worker: claim, attempt start, renew, record, chaos receiver | C.5.9 and C.6.4 queue tests, including four workers and deadlock tests | — |
+| M6 | Logs and replay (routes 28–32), tenant deletion (route 34), health (route 33) | Remaining V1.0 acceptance criteria | — |
+| M7 | Reliability, security and contract suites; backups; first benchmark | All V1.0 release gates (C.11.2) | — |
+
+**Resume priority:** M1–M5 give a working, tested delivery path and are enough to start applying. M6–M7 follow before V1.0 is called done.
+
+### 4.3 Done so far (commits on `main`)
+
+- **Commit 1, skeleton:** layer packages; `backend/pyproject.toml` with ruff, strict mypy, pytest, the 80% coverage gate and 7 import-linter contracts; `docker-compose.yml` (PostgreSQL only); `.github/workflows/ci.yml`; `CLAUDE.md`; `LEARNING.md`; `docs/sdlc/SDLC-record.md`.
+- **Commit 2, domain:** `core/errors.py`, `core/clock.py`; `domain/delivery_state.py` (states, T1–T10); `domain/retry_classes.py` + `config/retry_classes.toml`; `domain/retry_policy.py` (schedules, jitter, `Retry-After`, 429 pause); `domain/subscriptions.py`. 92 tests, 100% coverage of `domain/`. CI green.
+
+**Still missing from M1 (do these before M2):**
+- `core/ids.py`: prefixed Crockford ULIDs (`msg_`, `ep_`, `app_`, `job_`, `att_`, `key_`, `usr_`, `ten_`; DB-01, DR-02).
+- `domain/payload_envelope.py`: build the exact `{type, timestamp, data}` bytes once (FR-ING-06, DB-07).
+- `domain/fingerprint.py`: SHA-256 over application ID, event type and RFC 8785 canonical JSON (DR-06).
+- `security/signing.py`: Standard Webhooks `v1` signing and the header with one signature per active secret (FR-DEL-01, FR-SEC-04). `v2a` comes in V1.1.
+- `domain/ports.py`: the Protocols listed in C.3.
+
+### 4.4 DO NOT BUILD YET: V1.1 (15 Musts), after V1.0
+
+FR-AUTH-03 (refresh tokens), FR-AUTH-04 (invites and roles), FR-SEC-02 (rotation overlap), FR-SEC-03 (role-gated reveal), FR-SEC-06 with OpenBao, **FR-SEC-07 (`v2a` ed25519)**, FR-END-06 (email notifications), FR-DEL-06 (fair scheduling), FR-DEL-07 (circuit breaker), FR-LOG-04 (bulk replay), FR-POR-01 to 03 (customer portal), FR-OPS-01 (hash-chained audit), FR-OPS-04 (Prometheus), FR-OPS-05 (rate limiting with Valkey), and the Next.js dashboard. Their routes are reserved in C.8.6, and their columns (breaker, `scheme`, `public_key`) already exist in the V1.0 tables.
+
+### 4.5 LATER: Should, Could, Won't
+
+- **Should, after V1.1, in this order:** FR-AUTH-02 (passkeys), FR-DEL-08 (configurable concurrency), FR-DEL-10 (in-flight byte bounds), FR-END-05 (auto-disable), FR-END-07 (configurable quota), FR-END-04 (endpoint rate limit), FR-OPS-06 (config validation messages), FR-OPS-02 (audit chain verify command), FR-LOG-05 (SSE live updates).
+- **Could, only if time remains:** FR-APP-03 (JSON Schema validation), FR-SEC-05 (payload encryption at rest), FR-END-08 (custom headers).
+- **Won't in V1:** inbound webhooks, payload transformations, non-HTTP destinations, ordered delivery, egress proxy and mTLS, Kubernetes, billing, GET-parameter delivery, any auth-disable switch.
+- **V2 (separate later phase):** Kafka, microservices, Kubernetes with KEDA, egress proxy, mTLS, S3-compatible archive, OpenTelemetry. Measure the improvement over V1.
+
+## 5. Rules for writing code
+
+These are also in `CLAUDE.md`, which Claude Code reads automatically.
+
+- Small blocks, each with a short explanation and a test; the fewest lines that do the job.
+- Follow the milestone order; don't build ahead.
+- Closed layers and the import-linter contracts; pure `domain/`; SQL only in `db/repositories/` with bound parameters.
+- Invariants: no transaction during HTTP; fencing token on every write after a claim; only `JobQueue.claim` sets `in_flight`; exact body bytes; no secrets in logs; tenant context only in `UnitOfWork.begin()`.
+- Commit after each reviewed block; name requirement or design IDs in the message; `make check` must pass before every push.
+- **Git:** this repo must stay **SHA-1** (GitHub does not support SHA-256 repositories; an earlier SHA-256 push broke CI and the repo had to be recreated). Check with `git rev-parse --show-object-format`. Run `git pull` before working, push after, so this chat and Claude Code don't overwrite each other.
+
+## 6. How the author learns: build first, study after
+
+1. **Build** each project (code written with AI help), with tests, a README and measured numbers.
+2. **Explain pass before the project goes on the resume** (1–2 days): draw the architecture and trace one request; explain the 5–6 hardest decisions (for Project 1: PostgreSQL queue with leases, fencing tokens, RLS, SSRF, HMAC and `v2a`, retry classes); answer the 20 most likely interview questions; quote only measured numbers.
+3. **Order:** Project 1 build → explain pass → start applying → Project 2 → explain pass → Project 3 → explain pass → full study of all three.
+4. **Full study, per topic and file**, tracked in `LEARNING.md`:
+   - Claude lists the topic names to learn; when the author says "done", Claude gives about **15 questions**: about 5 easy, 5–6 medium and 3–5 **hard, interview-level** ones.
+   - **Question formats, mixed:** MCQ, multiple select, predict the output, find the bug, spot the vulnerability, fill in the blank, code completion, ordering, matching, true/false with a reason, trace the state, short answer, explain this file, write a block from a spec (then compare with the project's version), design trade-off. Add other formats when a topic suits them.
+   - Then for each file: the author explains what it does and why it exists, and writes blocks of it from a given spec.
+   - Wrong answers go into the "Weak spots" list in `LEARNING.md`.
+5. Keep a little daily DSA practice alongside; most internship shortlists start with a coding round.

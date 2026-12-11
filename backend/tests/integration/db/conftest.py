@@ -9,12 +9,16 @@ locally and fail in CI.
 import asyncio
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import asyncpg
 import pytest
 from alembic import command
 from alembic.config import Config
+
+from webhooks.core.ids import new_id
 
 _BACKEND = Path(__file__).parents[3]
 _ROLES = ("OWNER", "APP", "WORKER")
@@ -68,3 +72,69 @@ async def worker(database: None) -> AsyncIterator[asyncpg.Connection]:
     conn = await _connect("WORKER")
     yield conn
     await conn.close()
+
+
+@asynccontextmanager
+async def tenant(conn: asyncpg.Connection, tenant_id: str) -> AsyncIterator[None]:
+    """One transaction with a tenant context, set the way UnitOfWork.begin() will set it."""
+    async with conn.transaction():
+        await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tenant_id)
+        yield
+
+
+@dataclass
+class Seed:
+    tenant: str
+    other_tenant: str
+    application: str
+    endpoint: str
+    other_endpoint: str  # belongs to other_tenant
+    message: str
+    user: str
+
+
+@pytest.fixture
+async def seed(owner: asyncpg.Connection) -> Seed:
+    s = Seed(
+        new_id("ten"),
+        new_id("ten"),
+        new_id("app"),
+        new_id("ep"),
+        new_id("ep"),
+        new_id("msg"),
+        new_id("usr"),
+    )
+    other_app = new_id("app")
+    await owner.execute(
+        "INSERT INTO tenants (id, name) VALUES ($1, 'A'), ($2, 'B')", s.tenant, s.other_tenant
+    )
+    await owner.execute(
+        "INSERT INTO applications (tenant_id, id, name) VALUES ($1, $2, 'a'), ($3, $4, 'b')",
+        s.tenant,
+        s.application,
+        s.other_tenant,
+        other_app,
+    )
+    await owner.execute(
+        "INSERT INTO endpoints (tenant_id, id, application_id, url) VALUES"
+        " ($1, $2, $3, 'https://a.example'), ($4, $5, $6, 'https://b.example')",
+        s.tenant,
+        s.endpoint,
+        s.application,
+        s.other_tenant,
+        s.other_endpoint,
+        other_app,
+    )
+    await owner.execute(
+        "INSERT INTO messages (tenant_id, id, application_id, event_type, body,"
+        " body_size) VALUES ($1, $2, $3, 'a.b', '\\x7b7d', 2)",
+        s.tenant,
+        s.message,
+        s.application,
+    )
+    await owner.execute(
+        "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')",
+        s.user,
+        f"{s.user.lower()}@example.com",
+    )
+    return s

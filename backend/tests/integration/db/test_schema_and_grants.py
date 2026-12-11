@@ -1,7 +1,5 @@
 """Migration 0001 on real PostgreSQL: roles, grants and constraints (C.5.9, DB-16, NFR-SEC-03)."""
 
-from dataclasses import dataclass
-
 import asyncpg
 import pytest
 from asyncpg.exceptions import (
@@ -12,65 +10,9 @@ from asyncpg.exceptions import (
 
 from webhooks.core.ids import new_id
 
+from .conftest import Seed, tenant
+
 _DENIED = pytest.raises(InsufficientPrivilegeError)
-
-
-@dataclass
-class Seed:
-    tenant: str
-    other_tenant: str
-    application: str
-    endpoint: str
-    other_endpoint: str  # belongs to other_tenant
-    message: str
-    user: str
-
-
-@pytest.fixture
-async def seed(owner: asyncpg.Connection) -> Seed:
-    s = Seed(
-        new_id("ten"),
-        new_id("ten"),
-        new_id("app"),
-        new_id("ep"),
-        new_id("ep"),
-        new_id("msg"),
-        new_id("usr"),
-    )
-    other_app = new_id("app")
-    await owner.execute(
-        "INSERT INTO tenants (id, name) VALUES ($1, 'A'), ($2, 'B')", s.tenant, s.other_tenant
-    )
-    await owner.execute(
-        "INSERT INTO applications (tenant_id, id, name) VALUES ($1, $2, 'a'), ($3, $4, 'b')",
-        s.tenant,
-        s.application,
-        s.other_tenant,
-        other_app,
-    )
-    await owner.execute(
-        "INSERT INTO endpoints (tenant_id, id, application_id, url) VALUES"
-        " ($1, $2, $3, 'https://a.example'), ($4, $5, $6, 'https://b.example')",
-        s.tenant,
-        s.endpoint,
-        s.application,
-        s.other_tenant,
-        s.other_endpoint,
-        other_app,
-    )
-    await owner.execute(
-        "INSERT INTO messages (tenant_id, id, application_id, event_type, body,"
-        " body_size) VALUES ($1, $2, $3, 'a.b', '\\x7b7d', 2)",
-        s.tenant,
-        s.message,
-        s.application,
-    )
-    await owner.execute(
-        "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')",
-        s.user,
-        f"{s.user.lower()}@example.com",
-    )
-    return s
 
 
 # ------------------------------------------------------------------ roles (NFR-SEC-03)
@@ -141,11 +83,12 @@ async def test_app_writes_sessions_but_cannot_read_them(
 
 
 async def test_app_appends_audit_events_only(app: asyncpg.Connection, seed: Seed) -> None:
-    await app.execute(
-        "INSERT INTO audit_events (tenant_id, actor_type, action)"
-        " VALUES ($1, 'system', 'test.event')",
-        seed.tenant,
-    )
+    async with tenant(app, seed.tenant):
+        await app.execute(
+            "INSERT INTO audit_events (tenant_id, actor_type, action)"
+            " VALUES ($1, 'system', 'test.event')",
+            seed.tenant,
+        )
     with _DENIED:
         await app.execute("UPDATE audit_events SET action = 'x'")
     with _DENIED:
@@ -158,10 +101,11 @@ async def test_app_appends_audit_events_only(app: asyncpg.Connection, seed: Seed
 async def test_worker_updates_operational_endpoint_columns(
     worker: asyncpg.Connection, seed: Seed
 ) -> None:
-    done = await worker.execute(
-        "UPDATE endpoints SET gate_not_before = now(), last_claimed_at = now() WHERE id = $1",
-        seed.endpoint,
-    )
+    async with tenant(worker, seed.tenant):
+        done = await worker.execute(
+            "UPDATE endpoints SET gate_not_before = now(), last_claimed_at = now() WHERE id = $1",
+            seed.endpoint,
+        )
     assert done == "UPDATE 1"
 
 

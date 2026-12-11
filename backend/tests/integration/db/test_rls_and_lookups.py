@@ -1,0 +1,260 @@
+"""Migration 0002 on real PostgreSQL: tenant isolation and lookup functions (C.5.9, DB-04,
+DB-09, DB-10, DB-14, DR-01, NFR-SEC-03)."""
+
+import hashlib
+from datetime import timedelta
+
+import asyncpg
+import pytest
+from asyncpg.exceptions import InsufficientPrivilegeError
+
+from webhooks.core.ids import new_id
+
+from .conftest import Seed, tenant
+
+_TENANT_TABLES = [
+    "memberships",
+    "api_keys",
+    "applications",
+    "event_types",
+    "endpoints",
+    "endpoint_filters",
+    "endpoint_secrets",
+    "messages",
+    "idempotency_records",
+    "delivery_jobs",
+    "delivery_attempts",
+    "audit_events",
+]
+
+
+async def _add_job(owner: asyncpg.Connection, tenant_id: str, message: str, endpoint: str) -> str:
+    job = new_id("job")
+    await owner.execute(
+        "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status)"
+        " VALUES ($1, $2, $3, $4, 'pending')",
+        tenant_id,
+        job,
+        message,
+        endpoint,
+    )
+    return job
+
+
+# ------------------------------------------------------------------ RLS (DR-01, NFR-SEC-03)
+
+
+async def test_every_tenant_table_has_forced_rls(owner: asyncpg.Connection) -> None:
+    rows = await owner.fetch(
+        "SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity"
+        " AND relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')"
+    )
+    assert sorted(r["relname"] for r in rows) == sorted(_TENANT_TABLES)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT count(*) FROM applications",
+        "SELECT count(*) FROM endpoints",
+        "SELECT count(*) FROM messages",
+    ],
+)
+async def test_no_tenant_context_sees_zero_rows(
+    app: asyncpg.Connection, seed: Seed, query: str
+) -> None:
+    assert await app.fetchval(query) == 0
+
+
+async def test_tenant_sees_only_its_own_rows(app: asyncpg.Connection, seed: Seed) -> None:
+    async with tenant(app, seed.tenant):
+        ids = await app.fetch("SELECT id FROM endpoints")
+        assert [r["id"] for r in ids] == [seed.endpoint]
+        assert (
+            await app.fetchval("SELECT url FROM endpoints WHERE id = $1", seed.other_endpoint)
+            is None
+        )
+
+
+async def test_tenant_cannot_update_another_tenants_rows(
+    app: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    for conn in (app, worker):
+        async with tenant(conn, seed.tenant):
+            done = await conn.execute(
+                "UPDATE endpoints SET enabled = false WHERE id = $1", seed.other_endpoint
+            )
+        assert done == "UPDATE 0"
+
+
+async def test_tenant_cannot_insert_rows_for_another_tenant(
+    app: asyncpg.Connection, seed: Seed
+) -> None:
+    with pytest.raises(InsufficientPrivilegeError, match="row-level security"):
+        async with tenant(app, seed.tenant):
+            await app.execute(
+                "INSERT INTO applications (tenant_id, id, name) VALUES ($1, $2, 'x')",
+                seed.other_tenant,
+                new_id("app"),
+            )
+
+
+async def test_context_ends_with_the_transaction(app: asyncpg.Connection, seed: Seed) -> None:
+    async with tenant(app, seed.tenant):
+        assert await app.fetchval("SELECT count(*) FROM endpoints") == 1
+    # same connection, as a pool would hand it out next
+    assert await app.fetchval("SELECT current_setting('app.tenant_id', true)") in ("", None)
+    assert await app.fetchval("SELECT count(*) FROM endpoints") == 0
+
+
+async def test_app_cannot_switch_rls_off(app: asyncpg.Connection, seed: Seed) -> None:
+    await app.execute("SET row_security = off")
+    with pytest.raises(InsufficientPrivilegeError):
+        await app.fetch("SELECT id FROM endpoints")
+
+
+async def test_user_lists_own_memberships_before_choosing_a_tenant(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    await owner.execute(
+        "INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $3, 'owner'),"
+        " ($2, $3, 'owner')",
+        seed.tenant,
+        seed.other_tenant,
+        seed.user,
+    )
+    async with app.transaction():
+        await app.execute("SELECT set_config('app.user_id', $1, true)", seed.user)
+        rows = await app.fetch("SELECT tenant_id FROM memberships")
+    assert sorted(r["tenant_id"] for r in rows) == sorted([seed.tenant, seed.other_tenant])
+
+
+# ------------------------------------------------------------------ hardened functions
+
+
+async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection) -> None:
+    rows = await owner.fetch(
+        "SELECT p.oid::regprocedure::text AS name, p.proconfig, p.proowner::regrole::text AS owner,"
+        " p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0)"
+        " AS public_can_execute"
+        " FROM pg_proc p WHERE p.prosecdef"
+    )
+    assert len(rows) == 5
+    for row in rows:
+        assert row["proconfig"] == ["search_path=pg_catalog, pg_temp"], row["name"]
+        assert row["owner"] == "webhook_lookup", row["name"]
+        assert row["public_can_execute"] is False, row["name"]
+
+
+@pytest.mark.parametrize(
+    ("call", "caller"),
+    [
+        ("SELECT * FROM lookup.lookup_api_key('key_x')", "app"),
+        ("SELECT * FROM lookup.lookup_session('\\x00'::bytea)", "app"),
+        ("SELECT lookup.revoke_session('\\x00'::bytea)", "app"),
+        ("SELECT lookup.purge_sessions()", "worker"),
+        ("SELECT * FROM lookup.due_tenants(1)", "worker"),
+    ],
+)
+async def test_each_function_has_exactly_one_caller_role(
+    app: asyncpg.Connection, worker: asyncpg.Connection, call: str, caller: str
+) -> None:
+    allowed, denied = (app, worker) if caller == "app" else (worker, app)
+    await allowed.fetch(call)
+    with pytest.raises(InsufficientPrivilegeError):
+        await denied.fetch(call)
+
+
+# ------------------------------------------------------------------ API keys (DB-09)
+
+
+async def test_api_key_lookup_needs_no_tenant_context(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    key, secret_hash = new_id("key"), hashlib.sha256(b"secret").digest()
+    await owner.execute(
+        "INSERT INTO api_keys (tenant_id, id, name, secret_hash, scopes, created_by)"
+        " VALUES ($1, $2, 'ci', $3, '{messages:write}', $4)",
+        seed.tenant,
+        key,
+        secret_hash,
+        seed.user,
+    )
+    row = await app.fetchrow("SELECT * FROM lookup.lookup_api_key($1)", key)
+    assert row is not None
+    assert (row["tenant_id"], row["secret_hash"], row["scopes"], row["revoked_at"]) == (
+        seed.tenant,
+        secret_hash,
+        ["messages:write"],
+        None,
+    )
+    assert await app.fetchrow("SELECT * FROM lookup.lookup_api_key($1)", new_id("key")) is None
+
+
+# ------------------------------------------------------------------ sessions (DB-14)
+
+
+async def _add_session(owner: asyncpg.Connection, user: str, expires: timedelta) -> bytes:
+    token_hash = hashlib.sha256(new_id("usr").encode()).digest()
+    await owner.execute(
+        "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + $3)",
+        user,
+        token_hash,
+        expires,
+    )
+    return token_hash
+
+
+async def test_session_lookup_returns_only_the_given_token(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    mine = await _add_session(owner, seed.user, timedelta(hours=1))
+    await _add_session(owner, seed.user, timedelta(hours=1))
+    rows = await app.fetch("SELECT * FROM lookup.lookup_session($1)", mine)
+    assert len(rows) == 1
+    assert rows[0]["user_id"] == seed.user
+
+
+async def test_logout_revokes_the_session_once(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    token_hash = await _add_session(owner, seed.user, timedelta(hours=1))
+    assert await app.fetchval("SELECT lookup.revoke_session($1)", token_hash) is True
+    assert await app.fetchval("SELECT lookup.revoke_session($1)", token_hash) is False
+    row = await app.fetchrow("SELECT * FROM lookup.lookup_session($1)", token_hash)
+    assert row is not None
+    assert row["revoked_at"] is not None
+
+
+async def test_purge_removes_only_sessions_expired_over_a_day(
+    owner: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    old = await _add_session(owner, seed.user, timedelta(hours=-25))
+    recent = await _add_session(owner, seed.user, timedelta(hours=-1))
+    while await worker.fetchval("SELECT lookup.purge_sessions()"):
+        pass
+    remaining = await owner.fetch(
+        "SELECT token_hash FROM user_sessions WHERE token_hash = ANY($1)", [old, recent]
+    )
+    assert [r["token_hash"] for r in remaining] == [recent]
+
+
+# ------------------------------------------------------------------ due tenants (DB-04)
+
+
+async def test_due_tenants_skips_work_behind_a_429_pause(
+    owner: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    await _add_job(owner, seed.tenant, seed.message, seed.endpoint)
+
+    async def due() -> set[str]:
+        return {
+            r["tenant_id"] for r in await worker.fetch("SELECT * FROM lookup.due_tenants(10000)")
+        }
+
+    assert seed.tenant in await due()
+    await owner.execute(
+        "UPDATE endpoints SET gate_not_before = now() + interval '2 minutes' WHERE id = $1",
+        seed.endpoint,
+    )
+    assert seed.tenant not in await due()

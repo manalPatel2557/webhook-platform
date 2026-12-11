@@ -25,6 +25,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 15 | SQL tables: types, CHECK, composite foreign keys, partial indexes, range partitioning | `migrations/versions/0001_*` | ☐ | ☐ | |
 | 16 | PostgreSQL roles and privileges: GRANT, column grants, schemas, BYPASSRLS | `infra/postgres/init-roles.sh`, `0001_*` | ☐ | ☐ | |
 | 17 | Alembic migrations; asyncpg; async tests with pytest-asyncio | `migrations/env.py`, `tests/integration/db/` | ☐ | ☐ | |
+| 18 | Row-level security: policies, `FORCE`, `set_config` per transaction, what RLS does not stop | `0002_*` | ☐ | ☐ | |
+| 19 | `SECURITY DEFINER` functions: `search_path` hijacking, `REVOKE … FROM PUBLIC`, parameter-name shadowing | `0002_*` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -47,7 +49,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `infra/postgres/init-roles.sh` | Creates `webhook_app`, `webhook_worker`, `webhook_lookup` (C.5.4) | 9, 16 | ☐ | ☐ |
 | `backend/migrations/env.py` | Runs migrations as the owner role | 17 | ☐ | ☐ |
 | `backend/migrations/versions/0001_schema_and_grants.py` | 15 tables, 11 indexes, DB-16 grants | 15, 16 | ☐ | ☐ |
-| `backend/tests/integration/db/` | Permission and constraint tests on real PostgreSQL (C.5.9) | 6, 16, 17 | ☐ | ☐ |
+| `backend/migrations/versions/0002_rls_and_lookup_functions.py` | RLS on 12 tenant tables; 5 hardened lookup functions | 18, 19 | ☐ | ☐ |
+| `backend/tests/integration/db/` | Permission, isolation, constraint and lookup-function tests on real PostgreSQL (C.5.9) | 6, 16–19 | ☐ | ☐ |
 
 ## Open questions
 

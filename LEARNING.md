@@ -19,6 +19,9 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 9 | Docker and Docker Compose | `docker-compose.yml` | ☐ | ☐ | |
 | 10 | Architecture: layers, ports and adapters, dependency rule | whole repo | ☐ | ☐ | |
 | 11 | Webhooks: retries, backoff, jitter, `Retry-After`, state machines | `domain/` | ☐ | ☐ | |
+| 12 | IDs: ULIDs, Crockford base32, bit shifts, `secrets` | `core/ids.py` | ☐ | ☐ | |
+| 13 | JSON in depth: `Decimal` parsing, escapes, UTF-16 order, RFC 8785, float printing | `domain/payload_envelope.py`, `domain/fingerprint.py` | ☐ | ☐ | |
+| 14 | Hashing and MACs: SHA-256, HMAC, Base64, Standard Webhooks signatures | `domain/fingerprint.py`, `security/signing.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -33,6 +36,15 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/domain/retry_classes.py` | Failure → retry class (FR-DEL-13) | 2, 11 | ☐ | ☐ |
 | `backend/src/webhooks/domain/retry_policy.py` | Schedules, jitter, Retry-After (FR-DEL-03, 12) | 4, 11 | ☐ | ☐ |
 | `backend/src/webhooks/domain/subscriptions.py` | Event-type filters (FR-END-03) | 5 | ☐ | ☐ |
+| `backend/src/webhooks/core/ids.py` | Prefixed ULIDs (DB-01, DR-02) | 12 | ☐ | ☐ |
+| `backend/src/webhooks/domain/payload_envelope.py` | Exact `{type, timestamp, data}` bytes (FR-ING-06, DB-07) | 13 | ☐ | ☐ |
+| `backend/src/webhooks/domain/fingerprint.py` | RFC 8785 + SHA-256 idempotency fingerprint (DR-06) | 13, 14 | ☐ | ☐ |
+| `backend/src/webhooks/security/signing.py` | Standard Webhooks `v1` header (FR-DEL-01, FR-SEC-04) | 14 | ☐ | ☐ |
+| `backend/src/webhooks/domain/ports.py` | `UnitOfWork` and `KeyProvider` Protocols (C.3) | 2, 10 | ☐ | ☐ |
+
+## Open questions
+
+- Repository ports are added with the service that first calls them (M3–M5), not up front: confirm in the SDLC record.
 
 ## Weak spots
 

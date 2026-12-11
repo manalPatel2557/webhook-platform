@@ -66,7 +66,7 @@ Also in V1.0:
 
 | Milestone | Scope | Exit check | State |
 | --- | --- | --- | --- |
-| M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Partly done** (see 4.3) |
+| M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Done** (see 4.3) |
 | M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | Next |
 | M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | — |
 | M4 | Ingestion (route 27) | Idempotency and concurrency tests | — |
@@ -81,12 +81,9 @@ Also in V1.0:
 - **Commit 1, skeleton:** layer packages; `backend/pyproject.toml` with ruff, strict mypy, pytest, the 80% coverage gate and 7 import-linter contracts; `docker-compose.yml` (PostgreSQL only); `.github/workflows/ci.yml`; `CLAUDE.md`; `LEARNING.md`; `docs/sdlc/SDLC-record.md`.
 - **Commit 2, domain:** `core/errors.py`, `core/clock.py`; `domain/delivery_state.py` (states, T1–T10); `domain/retry_classes.py` + `config/retry_classes.toml`; `domain/retry_policy.py` (schedules, jitter, `Retry-After`, 429 pause); `domain/subscriptions.py`. 92 tests, 100% coverage of `domain/`. CI green.
 
-**Still missing from M1 (do these before M2):**
-- `core/ids.py`: prefixed Crockford ULIDs (`msg_`, `ep_`, `app_`, `job_`, `att_`, `key_`, `usr_`, `ten_`; DB-01, DR-02).
-- `domain/payload_envelope.py`: build the exact `{type, timestamp, data}` bytes once (FR-ING-06, DB-07).
-- `domain/fingerprint.py`: SHA-256 over application ID, event type and RFC 8785 canonical JSON (DR-06).
-- `security/signing.py`: Standard Webhooks `v1` signing and the header with one signature per active secret (FR-DEL-01, FR-SEC-04). `v2a` comes in V1.1.
-- `domain/ports.py`: the Protocols listed in C.3.
+- **Commit 3, M1 gaps:** `core/ids.py` (prefixed Crockford ULIDs, DB-01); `domain/payload_envelope.py` (exact envelope bytes, `Decimal` digits kept, FR-ING-06, DB-07); `domain/fingerprint.py` (RFC 8785 + SHA-256, DR-06, tested with the RFC's own examples); `security/signing.py` (`v1` header, one signature per active secret, tested with the Standard Webhooks reference vector); `domain/ports.py` with `UnitOfWork` and `KeyProvider` only.
+
+**Scope note:** the repository Protocols listed in design C.3 are added to `domain/ports.py` with the service that first calls them (M3–M5), so their records are designed against real use.
 
 ### 4.4 DO NOT BUILD YET: V1.1 (15 Musts), after V1.0
 

@@ -67,7 +67,7 @@ Also in V1.0:
 | Milestone | Scope | Exit check | State |
 | --- | --- | --- | --- |
 | M1 | Repo, CI, `core/` and `domain/` | Unit tests green; import contracts in place | **Done** (see 4.3) |
-| M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | **In progress:** blocks 1–2 done (roles, tables, grants, RLS, lookup functions); next `maintain-partitions` |
+| M2 | Roles, Alembic migrations, RLS, lookup functions, attempt partitions and `maintain-partitions`, repositories | C.5.9 permission and isolation tests green on real PostgreSQL 16 | **Done** (repositories move to the milestone that first uses them; the hourly Compose service arrives with the Dockerfile in M3) |
 | M3 | Auth, API keys, applications, event types, endpoints (routes 1–26) | Contract tests against `openapi.json` | — |
 | M4 | Ingestion (route 27) | Idempotency and concurrency tests | — |
 | M5 | Worker: claim, attempt start, renew, record, chaos receiver | C.5.9 and C.6.4 queue tests, including four workers and deadlock tests | — |
@@ -87,6 +87,7 @@ Also in V1.0:
 
 - **M2 block 1:** `infra/postgres/init-roles.sh` creates the roles (cluster-wide, so outside Alembic); migration `0001` creates schemas, the 15 tables, the 11 C.5.7 indexes and the DB-16 grants; 22 database tests run as `webhook_app` and `webhook_worker` against PostgreSQL 16, locally and in CI. Migrations are forward-only. Locally, run `docker compose down -v` once so the role script runs.
 - **M2 block 2:** migration `0002` forces RLS on the 12 tenant tables (plus `own_memberships`) and adds `lookup_api_key`, `lookup_session`, `revoke_session`, `purge_sessions` and `due_tenants`, each `SECURITY DEFINER`, owned by `webhook_lookup`, with a pinned `search_path` and one caller role. `lookup_portal_link` waits for the V1.1 portal tables. The `UnitOfWork` adapter arrives with the first repository (M3); tests set `app.tenant_id` the same way.
+- **M2 block 3:** migration `0003` adds the owner-only PL/pgSQL function `maintain_attempt_partitions(today, days_ahead, retention_days)`; `python -m webhooks.cli.admin maintain-partitions` calls it through `db/repositories/partitions.py` and keeps today plus 7 days ahead, dropping partitions whose day ended before `WEBHOOK_RETENTION_DAYS` (1–90, default 30). Until the Compose service exists, run it by hand after `alembic upgrade head`.
 
 ### 4.4 DO NOT BUILD YET: V1.1 (15 Musts), after V1.0
 

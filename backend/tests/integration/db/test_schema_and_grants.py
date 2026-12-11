@@ -183,7 +183,7 @@ async def test_attempt_outside_every_partition_fails(owner: asyncpg.Connection, 
         await owner.execute(
             "INSERT INTO delivery_attempts (tenant_id, id, job_id,"
             " attempt_number, fencing_token, worker_id, started_at)"
-            " VALUES ($1, $2, $3, 1, 1, 'w1', now())",
+            " VALUES ($1, $2, $3, 1, 1, 'w1', '2000-01-01 00:00+00')",
             seed.tenant,
             new_id("att"),
             job,

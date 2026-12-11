@@ -27,6 +27,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 17 | Alembic migrations; asyncpg; async tests with pytest-asyncio | `migrations/env.py`, `tests/integration/db/` | ☐ | ☐ | |
 | 18 | Row-level security: policies, `FORCE`, `set_config` per transaction, what RLS does not stop | `0002_*` | ☐ | ☐ | |
 | 19 | `SECURITY DEFINER` functions: `search_path` hijacking, `REVOKE … FROM PUBLIC`, parameter-name shadowing | `0002_*` | ☐ | ☐ | |
+| 20 | PL/pgSQL, dynamic DDL with `format('%I')`, partition create and drop, `argparse` | `0003_*`, `cli/admin.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -50,6 +51,9 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/migrations/env.py` | Runs migrations as the owner role | 17 | ☐ | ☐ |
 | `backend/migrations/versions/0001_schema_and_grants.py` | 15 tables, 11 indexes, DB-16 grants | 15, 16 | ☐ | ☐ |
 | `backend/migrations/versions/0002_rls_and_lookup_functions.py` | RLS on 12 tenant tables; 5 hardened lookup functions | 18, 19 | ☐ | ☐ |
+| `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |
+| `backend/src/webhooks/cli/admin.py` | `maintain-partitions` command | 20 | ☐ | ☐ |
 | `backend/tests/integration/db/` | Permission, isolation, constraint and lookup-function tests on real PostgreSQL (C.5.9) | 6, 16–19 | ☐ | ☐ |
 
 ## Open questions

@@ -23,6 +23,8 @@ STATUS = {
     "bad_request": 400,
     "unauthenticated": 401,
     "invalid_credentials": 401,
+    "forbidden": 403,
+    "not_a_member": 403,
     "not_found": 404,
     "method_not_allowed": 405,
     "conflict": 409,

@@ -25,6 +25,24 @@ class Membership:
 
 
 @dataclass(frozen=True)
+class Tenant:
+    id: str
+    name: str
+    status: str
+    response_capture: bool
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TenantMember:
+    """The authenticated principal of a session route, after X-Tenant-Id is checked."""
+
+    user_id: str
+    tenant_id: str
+    role: str
+
+
+@dataclass(frozen=True)
 class StoredSession:
     user_id: str
     expires_at: datetime

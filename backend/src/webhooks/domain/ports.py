@@ -9,11 +9,23 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
 
-from webhooks.domain.accounts import Membership, StoredSession, User
+from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
+from webhooks.domain.api_keys import ApiKey
+from webhooks.domain.audit import AuditEvent
 
 
 class TenantRepository(Protocol):
+    """`tenants` has no RLS: every call names the tenant explicitly."""
+
     async def add(self, tenant_id: str, name: str) -> None: ...
+
+    async def get(self, tenant_id: str) -> Tenant | None: ...
+
+    async def update_settings(
+        self, tenant_id: str, *, name: str | None, response_capture: bool | None
+    ) -> None:
+        """Change only the fields given (not None)."""
+        ...
 
 
 class UserRepository(Protocol):
@@ -33,6 +45,10 @@ class MembershipRepository(Protocol):
         """Memberships in active tenants; needs the user context (DB-10)."""
         ...
 
+    async def role_of(self, user_id: str, tenant_id: str) -> str | None:
+        """The user's role in that tenant, if it is active."""
+        ...
+
 
 class SessionRepository(Protocol):
     async def add(self, user_id: str, token_hash: bytes, expires_at: datetime) -> None: ...
@@ -40,6 +56,24 @@ class SessionRepository(Protocol):
     async def lookup(self, token_hash: bytes) -> StoredSession | None: ...
 
     async def revoke(self, token_hash: bytes) -> bool: ...
+
+
+class ApiKeyRepository(Protocol):
+    async def add(
+        self, key: ApiKey, secret_hash: bytes, created_by: str, tenant_id: str
+    ) -> None: ...
+
+    async def list(self, limit: int) -> list[ApiKey]:
+        """Newest first, in the current tenant."""
+        ...
+
+    async def revoke(self, key_id: str) -> bool | None:
+        """True if revoked now, False if it was already revoked, None if no such key."""
+        ...
+
+
+class AuditLog(Protocol):
+    async def append(self, event: AuditEvent) -> None: ...
 
 
 class Repositories(Protocol):
@@ -56,6 +90,12 @@ class Repositories(Protocol):
 
     @property
     def sessions(self) -> SessionRepository: ...
+
+    @property
+    def api_keys(self) -> ApiKeyRepository: ...
+
+    @property
+    def audit(self) -> AuditLog: ...
 
 
 class UnitOfWork(Protocol):

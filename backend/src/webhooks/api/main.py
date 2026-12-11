@@ -13,20 +13,23 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.api import errors, middleware
-from webhooks.api.routes.v1 import auth
+from webhooks.api.routes.v1 import api_keys, auth, tenant
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.security.passwords import Argon2PasswordHasher
+from webhooks.services.api_keys import ApiKeyService
 from webhooks.services.auth import AuthService
+from webhooks.services.tenants import TenantService
 
 
 def create_app(clock: Clock | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_async_engine(os.environ["WEBHOOK_APP_DATABASE_URL"])
-        app.state.auth = AuthService(
-            SqlUnitOfWork(engine), Argon2PasswordHasher(), clock or SystemClock()
-        )
+        uow, now = SqlUnitOfWork(engine), clock or SystemClock()
+        app.state.auth = AuthService(uow, Argon2PasswordHasher(), now)
+        app.state.tenants = TenantService(uow)
+        app.state.api_keys = ApiKeyService(uow, now)
         yield
         await engine.dispose()
 
@@ -34,6 +37,8 @@ def create_app(clock: Clock | None = None) -> FastAPI:
     errors.install(app)
     middleware.install(app)
     app.include_router(auth.router)
+    app.include_router(tenant.router)
+    app.include_router(api_keys.router)
     return app
 
 

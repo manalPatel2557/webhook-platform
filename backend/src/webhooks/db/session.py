@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from webhooks.db.repositories.api_keys import SqlApiKeyRepository
+from webhooks.db.repositories.audit import SqlAuditLog
 from webhooks.db.repositories.memberships import SqlMembershipRepository
 from webhooks.db.repositories.sessions import SqlSessionRepository
 from webhooks.db.repositories.tenants import SqlTenantRepository
@@ -23,6 +25,8 @@ class SqlRepositories:
         self.users = SqlUserRepository(conn)
         self.memberships = SqlMembershipRepository(conn)
         self.sessions = SqlSessionRepository(conn)
+        self.api_keys = SqlApiKeyRepository(conn)
+        self.audit = SqlAuditLog(conn)
 
 
 class SqlUnitOfWork:

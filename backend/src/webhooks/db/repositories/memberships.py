@@ -26,3 +26,14 @@ class SqlMembershipRepository:
             {"u": user_id},
         )
         return [Membership(row.tenant_id, row.name, row.role) for row in result]
+
+    async def role_of(self, user_id: str, tenant_id: str) -> str | None:
+        result = await self._conn.execute(
+            text(
+                "SELECT m.role FROM memberships m JOIN tenants t ON t.id = m.tenant_id"
+                " WHERE m.user_id = :u AND m.tenant_id = :t AND t.status = 'active'"
+            ),  # name the tenant: own_memberships (OR'ed with tenant RLS) shows all of them
+            {"u": user_id, "t": tenant_id},
+        )
+        role: str | None = result.scalar_one_or_none()
+        return role

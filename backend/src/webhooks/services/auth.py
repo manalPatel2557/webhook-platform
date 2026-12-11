@@ -12,12 +12,17 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from webhooks.core.clock import Clock
-from webhooks.core.errors import InvalidCredentialsError, UnauthenticatedError
+from webhooks.core.errors import (
+    InvalidCredentialsError,
+    NotAMemberError,
+    UnauthenticatedError,
+)
 from webhooks.core.ids import new_id
 from webhooks.domain.accounts import (
     SESSION_LIFETIME,
     SESSION_PREFIX,
     Membership,
+    TenantMember,
     User,
     normalise_email,
 )
@@ -93,6 +98,14 @@ class AuthService:
         if user is None:
             raise UnauthenticatedError("User no longer exists.")
         return user, memberships
+
+    async def member(self, user_id: str, tenant_id: str) -> TenantMember:
+        """Resolve X-Tenant-Id: the user must be a member of that tenant, and it must be active."""
+        async with self._uow.begin(tenant_id=tenant_id, user_id=user_id) as repos:
+            role = await repos.memberships.role_of(user_id, tenant_id)
+        if role is None:
+            raise NotAMemberError("You are not a member of this tenant.")
+        return TenantMember(user_id, tenant_id, role)
 
     async def _new_session(self, repos: Repositories, user_id: str) -> NewSession:
         token = SESSION_PREFIX + secrets.token_urlsafe(32)

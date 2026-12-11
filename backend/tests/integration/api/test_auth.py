@@ -1,55 +1,15 @@
 """Routes 1-4 end to end on real PostgreSQL as webhook_app (FR-AUTH-01, DB-14, C.8.2)."""
 
-from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from httpx import Response
 
-from webhooks.api.main import create_app
-from webhooks.core.ids import new_id
-
-from ..conftest import _url
-
-_PASSWORD = "correct horse battery"
-
-
-class MovableClock:
-    def __init__(self) -> None:
-        self.at = datetime.now(UTC)
-
-    def now(self) -> datetime:
-        return self.at
-
-
-@pytest.fixture
-def clock() -> MovableClock:
-    return MovableClock()
-
-
-@pytest.fixture
-def client(
-    database: None, monkeypatch: pytest.MonkeyPatch, clock: MovableClock
-) -> Iterator[TestClient]:
-    monkeypatch.setenv("WEBHOOK_APP_DATABASE_URL", _url("APP", "webhooks_test"))
-    with TestClient(create_app(clock)) as client:  # runs the lifespan: engine and services
-        yield client
-
-
-def _email() -> str:
-    return new_id("usr").lower() + "@example.com"
-
-
-def _register(client: TestClient, email: str, tenant_name: str = "Acme") -> Response:
-    return client.post(
-        "/v1/auth/register",
-        json={"email": email, "password": _PASSWORD, "tenant_name": tenant_name},
-    )
-
-
-def _bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
+from .conftest import PASSWORD as _PASSWORD
+from .conftest import MovableClock
+from .conftest import bearer as _bearer
+from .conftest import new_email as _email
+from .conftest import register as _register
 
 
 def test_register_creates_user_tenant_owner_and_session(client: TestClient) -> None:

@@ -1,0 +1,23 @@
+# Retry classes (FR-DEL-13, decision D2). The one place that decides how each failure retries.
+#   long     — 10 attempts over about 3.2 days (5 s, 5 min, 30 min, 2 h, 5 h, 10 h, 14 h, 20 h, 24 h)
+#   short    — 3 attempts over about 1 hour (5 min, 55 min)
+#   disable  — disable the endpoint and cancel its jobs (FR-DEL-11)
+#   no_retry — dead-letter at once
+
+[errors]
+dns = "long"
+connect = "long"
+tls = "long"
+timeout = "long"
+redirect = "short"        # 3xx is never followed (FR-DEL-09)
+ssrf_blocked = "no_retry"
+
+# Exact status codes win over the ranges below.
+[status]
+408 = "long"
+410 = "disable"
+429 = "long"
+
+[status_ranges]
+"400-499" = "short"       # often a receiver's half-finished deploy (401, 403, 404)
+"500-599" = "long"

@@ -10,7 +10,7 @@ import secrets
 import time
 from typing import Literal
 
-Prefix = Literal["app", "ep", "msg", "job", "att", "key", "usr", "ten"]
+Prefix = Literal["app", "ep", "msg", "job", "att", "key", "usr", "ten", "req"]  # req: C.8.1
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I, L, O, U
 

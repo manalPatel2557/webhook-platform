@@ -77,6 +77,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/api/pagination.py` | Signed cursors and page cutting | 28 | ☐ | ☐ |
 | `backend/src/webhooks/domain/applications.py`, `services/applications.py`, `db/repositories/applications.py` | Applications by ID or external ID; archive on delete | 17, 21 | ☐ | ☐ |
 | `backend/src/webhooks/api/routes/v1/applications.py`, `api/schemas/applications.py` | Routes 10–14 | 21, 28, 29 | ☐ | ☐ |
+| `backend/src/webhooks/domain/event_types.py`, `services/event_types.py`, `db/repositories/event_types.py` | Event types: name rule, archive, `include_archived` listing | 17, 28 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/event_types.py`, `api/schemas/event_types.py` | Routes 15–18 | 21, 28, 29 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |
@@ -84,6 +86,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/tests/integration/db/` | Permission, isolation, constraint and lookup-function tests on real PostgreSQL (C.5.9) | 6, 16–19 | ☐ | ☐ |
 
 ## Open questions
+
+- An archived event type keeps its name (it is the primary key), so registering it again gets 409, and there is no route to restore it. Should POST of an archived name restore it instead?
 
 - An archived application keeps its external ID, so the same external ID cannot be used again in that tenant (409). Should archiving free it (a migration changing `applications_external_id_uq` to `WHERE archived_at IS NULL`)?
 

@@ -13,6 +13,7 @@ from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
 from webhooks.domain.api_keys import ApiKey, StoredApiKey
 from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
+from webhooks.domain.event_types import EventType
 
 
 class TenantRepository(Protocol):
@@ -107,6 +108,22 @@ class ApplicationRepository(Protocol):
     async def archive(self, app_id: str) -> None: ...
 
 
+class EventTypeRepository(Protocol):
+    async def add(self, event_type: EventType) -> None:
+        """Raises ConflictError if the name exists, archived or not."""
+        ...
+
+    async def list(self, limit: int, after: After, include_archived: bool) -> list[EventType]: ...
+
+    async def set_description(self, name: str, description: str | None) -> EventType | None:
+        """The updated type, or None if there is no unarchived type of that name."""
+        ...
+
+    async def archive(self, name: str) -> bool:
+        """False if there is no unarchived type of that name."""
+        ...
+
+
 class AuditLog(Protocol):
     async def append(self, event: AuditEvent) -> None: ...
 
@@ -134,6 +151,9 @@ class Repositories(Protocol):
 
     @property
     def applications(self) -> ApplicationRepository: ...
+
+    @property
+    def event_types(self) -> EventTypeRepository: ...
 
 
 class UnitOfWork(Protocol):

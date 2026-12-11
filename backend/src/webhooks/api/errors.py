@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 # C.8.3 status for each code; codes join this table as the routes that raise them are built
 STATUS = {
     "bad_request": 400,
+    "invalid_cursor": 400,
+    "cursor_mismatch": 400,
     "unauthenticated": 401,
     "invalid_credentials": 401,
     "forbidden": 403,

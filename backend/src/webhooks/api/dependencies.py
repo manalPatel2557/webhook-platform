@@ -1,18 +1,19 @@
 """Authentication for routes (design C.8.2).
 
 Order of checks: authenticate, resolve the tenant, check the role, and only then let the
-service open its transaction with that tenant (FR-AUTH-05). API key authentication arrives
-with the first route that accepts a key (M3 block 4).
+service open its transaction with that tenant (FR-AUTH-05).
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from webhooks.core.errors import ForbiddenError, UnauthenticatedError
-from webhooks.domain.accounts import TenantMember
-from webhooks.domain.api_keys import KEY_PREFIX
+from webhooks.api.pagination import Cursors
+from webhooks.core.errors import BadRequestError, ForbiddenError, UnauthenticatedError
+from webhooks.domain.accounts import Principal, TenantMember
+from webhooks.domain.api_keys import KEY_PREFIX, allows
 from webhooks.services.auth import AuthService
 
 _bearer = HTTPBearer(auto_error=False)  # our own 401 shape instead of FastAPI's
@@ -53,3 +54,34 @@ async def tenant_member(
 def request_id(request: Request) -> str | None:
     value: str | None = getattr(request.state, "request_id", None)
     return value
+
+
+def cursors(request: Request) -> Cursors:
+    value: Cursors = request.app.state.cursors
+    return value
+
+
+def authorize(scope: str) -> Callable[..., Awaitable[Principal]]:
+    """A route dependency: an API key with `scope`, or a member's session with X-Tenant-Id."""
+
+    async def principal(
+        token: Annotated[str, Depends(bearer_token)],
+        auth: Annotated[AuthService, Depends(auth_service)],
+        x_tenant_id: Annotated[
+            str | None, Header(description="With a user session: the tenant to act in")
+        ] = None,
+    ) -> Principal:
+        if token.startswith(KEY_PREFIX):
+            found = await auth.authenticate_key(token)  # the key fixes the tenant
+        elif x_tenant_id is None:
+            await auth.authenticate(token)  # 401 first if the session is bad
+            raise BadRequestError("Send X-Tenant-Id: ten_... with a user session.")
+        else:
+            found = auth.principal_of(
+                await auth.member(await auth.authenticate(token), x_tenant_id)
+            )
+        if not allows(found.scopes, scope):
+            raise ForbiddenError(f"This needs the {scope} scope.")
+        return found
+
+    return principal

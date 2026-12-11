@@ -10,7 +10,8 @@ from datetime import datetime
 from typing import Protocol
 
 from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
-from webhooks.domain.api_keys import ApiKey
+from webhooks.domain.api_keys import ApiKey, StoredApiKey
+from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
 
 
@@ -58,18 +59,52 @@ class SessionRepository(Protocol):
     async def revoke(self, token_hash: bytes) -> bool: ...
 
 
+# A list position: the (created_at, id) of the last row a page showed (C.8.4)
+After = tuple[datetime, str] | None
+
+
 class ApiKeyRepository(Protocol):
     async def add(
         self, key: ApiKey, secret_hash: bytes, created_by: str, tenant_id: str
     ) -> None: ...
 
-    async def list(self, limit: int) -> list[ApiKey]:
+    async def list(self, limit: int, after: After) -> list[ApiKey]:
         """Newest first, in the current tenant."""
+        ...
+
+    async def lookup(self, key_id: str) -> StoredApiKey | None:
+        """Any tenant's key by ID, for authentication; needs no tenant context."""
+        ...
+
+    async def touch_last_used(self, key_id: str) -> None:
+        """Record use, at most about once a minute per key (FR-KEY-02)."""
         ...
 
     async def revoke(self, key_id: str) -> bool | None:
         """True if revoked now, False if it was already revoked, None if no such key."""
         ...
+
+
+class ApplicationRepository(Protocol):
+    """Archived applications are invisible to every method (C.8.6 Deleting)."""
+
+    async def add(self, app: Application) -> None:
+        """Raises ConflictError if the external ID is taken."""
+        ...
+
+    async def get(self, ref: str) -> Application | None:
+        """By `app_` ID, or else by external ID."""
+        ...
+
+    async def list(self, limit: int, after: After) -> list[Application]: ...
+
+    async def update(
+        self, app_id: str, *, name: str | None, external_id: str | None, set_external_id: bool
+    ) -> None:
+        """Change the name if given; set (or clear) the external ID if set_external_id."""
+        ...
+
+    async def archive(self, app_id: str) -> None: ...
 
 
 class AuditLog(Protocol):
@@ -96,6 +131,9 @@ class Repositories(Protocol):
 
     @property
     def audit(self) -> AuditLog: ...
+
+    @property
+    def applications(self) -> ApplicationRepository: ...
 
 
 class UnitOfWork(Protocol):

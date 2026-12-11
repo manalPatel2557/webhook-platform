@@ -5,6 +5,7 @@ SHA-256 of the secret is stored, so the database cannot reproduce a key; the cal
 whole key once, at creation. Lists show the prefix `whk_<key id>`, never the secret.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -40,5 +41,32 @@ class ApiKey:
         return KEY_PREFIX + self.id
 
 
+@dataclass(frozen=True)
+class StoredApiKey:
+    """What key authentication reads through `lookup.lookup_api_key` (C.5.4)."""
+
+    tenant_id: str
+    secret_hash: bytes
+    scopes: list[str]
+    revoked_at: datetime | None
+
+
+# the key ID itself contains an underscore, and base64url secrets may too: match the whole shape
+_KEY = re.compile(r"whk_(key_[0-9A-HJKMNP-TV-Z]{26})_([A-Za-z0-9_-]{43})")
+
+
 def format_key(key_id: str, secret: str) -> str:
     return f"{KEY_PREFIX}{key_id}_{secret}"
+
+
+def parse_key(token: str) -> tuple[str, str] | None:
+    """(key ID, secret) of a well-formed key, else None."""
+    match = _KEY.fullmatch(token)
+    return (match[1], match[2]) if match else None
+
+
+def allows(scopes: frozenset[str], scope: str) -> bool:
+    """Each `:write` scope includes its `:read` scope (C.8.2)."""
+    return scope in scopes or (
+        scope.endswith(":read") and scope.removesuffix(":read") + ":write" in scopes
+    )

@@ -35,6 +35,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 25 | Unit of work and dependency injection: ports, adapters, composition root, FastAPI `Depends` | `db/session.py`, `api/main.py`, `api/dependencies.py` | ☐ | ☐ | |
 | 26 | API keys: prefix + secret format, scopes, revocation, audit trail | `domain/api_keys.py`, `services/api_keys.py` | ☐ | ☐ | |
 | 27 | Permissive RLS policies are OR'ed: why queries still name the tenant | `db/repositories/memberships.py` | ☐ | ☐ | |
+| 28 | Keyset pagination and HMAC-signed cursors: binding, expiry, ties on equal timestamps | `api/pagination.py` | ☐ | ☐ | |
+| 29 | Authorization: one dependency for API keys and sessions, scope inclusion, constant-time compare | `api/dependencies.py`, `services/auth.py`, `domain/api_keys.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -72,6 +74,9 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/services/{tenants,api_keys}.py` | Tenant settings; create, list, revoke keys | 26 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/{api_keys,audit}.py` | SQL for keys and the audit table | 17, 26 | ☐ | ☐ |
 | `backend/src/webhooks/api/routes/v1/{tenant,api_keys}.py` | Routes 5–9 | 21, 26 | ☐ | ☐ |
+| `backend/src/webhooks/api/pagination.py` | Signed cursors and page cutting | 28 | ☐ | ☐ |
+| `backend/src/webhooks/domain/applications.py`, `services/applications.py`, `db/repositories/applications.py` | Applications by ID or external ID; archive on delete | 17, 21 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/applications.py`, `api/schemas/applications.py` | Routes 10–14 | 21, 28, 29 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |
@@ -79,6 +84,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/tests/integration/db/` | Permission, isolation, constraint and lookup-function tests on real PostgreSQL (C.5.9) | 6, 16–19 | ☐ | ☐ |
 
 ## Open questions
+
+- An archived application keeps its external ID, so the same external ID cannot be used again in that tenant (409). Should archiving free it (a migration changing `applications_external_id_uq` to `WHERE archived_at IS NULL`)?
 
 - Repository ports are added with the service that first calls them (M3–M5), not up front: confirm in the SDLC record.
 

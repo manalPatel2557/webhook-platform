@@ -13,9 +13,7 @@ from webhooks.core.ids import new_id
 from webhooks.domain.accounts import TenantMember
 from webhooks.domain.api_keys import ApiKey, format_key
 from webhooks.domain.audit import AuditEvent
-from webhooks.domain.ports import UnitOfWork
-
-LIST_LIMIT = 100  # shortcut: one page of keys, no cursor; add cursors with block 4 (FR-API-02)
+from webhooks.domain.ports import After, UnitOfWork
 
 
 class ApiKeyService:
@@ -36,9 +34,9 @@ class ApiKeyService:
             await repos.audit.append(self._event(member, "api_key.created", key.id, request_id))
         return key, format_key(key.id, secret)
 
-    async def list(self, member: TenantMember) -> list[ApiKey]:
+    async def list(self, member: TenantMember, limit: int, after: After) -> list[ApiKey]:
         async with self._uow.begin(tenant_id=member.tenant_id) as repos:
-            return await repos.api_keys.list(LIST_LIMIT)
+            return await repos.api_keys.list(limit, after)
 
     async def revoke(self, member: TenantMember, key_id: str, request_id: str | None) -> None:
         async with self._uow.begin(tenant_id=member.tenant_id) as repos:

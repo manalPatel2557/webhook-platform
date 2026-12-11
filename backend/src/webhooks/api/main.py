@@ -13,13 +13,22 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.api import errors, middleware
-from webhooks.api.routes.v1 import api_keys, auth, tenant
+from webhooks.api.pagination import Cursors
+from webhooks.api.routes.v1 import api_keys, applications, auth, tenant
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.security.passwords import Argon2PasswordHasher
 from webhooks.services.api_keys import ApiKeyService
+from webhooks.services.applications import ApplicationService
 from webhooks.services.auth import AuthService
 from webhooks.services.tenants import TenantService
+
+
+def _cursor_key() -> bytes:
+    key = os.environ["WEBHOOK_CURSOR_KEY"]
+    if len(key) < 32:
+        raise RuntimeError("WEBHOOK_CURSOR_KEY must be at least 32 characters (C.8.4).")
+    return key.encode()
 
 
 def create_app(clock: Clock | None = None) -> FastAPI:
@@ -30,6 +39,8 @@ def create_app(clock: Clock | None = None) -> FastAPI:
         app.state.auth = AuthService(uow, Argon2PasswordHasher(), now)
         app.state.tenants = TenantService(uow)
         app.state.api_keys = ApiKeyService(uow, now)
+        app.state.applications = ApplicationService(uow, now)
+        app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()
 
@@ -39,6 +50,7 @@ def create_app(clock: Clock | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(tenant.router)
     app.include_router(api_keys.router)
+    app.include_router(applications.router)
     return app
 
 

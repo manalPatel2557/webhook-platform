@@ -46,3 +46,21 @@ class NotFoundError(WebhookError):
     """No such resource in this tenant; another tenant's resource looks the same (C.8.2)."""
 
     code = "not_found"
+
+
+class BadRequestError(WebhookError):
+    """The request is well-formed JSON but missing something the route needs."""
+
+    code = "bad_request"
+
+
+class InvalidCursorError(WebhookError):
+    """A cursor that was forged, malformed or expired (FR-API-02)."""
+
+    code = "invalid_cursor"
+
+
+class CursorMismatchError(WebhookError):
+    """A valid cursor used with other filters or sort (FR-API-02)."""
+
+    code = "cursor_mismatch"

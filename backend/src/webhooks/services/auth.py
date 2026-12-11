@@ -7,6 +7,7 @@ against a dummy hash, so a login cannot reveal whether an email is registered by
 
 import asyncio
 import hashlib
+import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,10 +23,12 @@ from webhooks.domain.accounts import (
     SESSION_LIFETIME,
     SESSION_PREFIX,
     Membership,
+    Principal,
     TenantMember,
     User,
     normalise_email,
 )
+from webhooks.domain.api_keys import SCOPES, parse_key
 from webhooks.domain.ports import PasswordHasher, Repositories, UnitOfWork
 
 
@@ -106,6 +109,31 @@ class AuthService:
         if role is None:
             raise NotAMemberError("You are not a member of this tenant.")
         return TenantMember(user_id, tenant_id, role)
+
+    async def authenticate_key(self, token: str) -> Principal:
+        """The tenant and scopes of a valid, unrevoked API key of an active tenant (C.8.2)."""
+        parsed = parse_key(token)
+        if parsed is None:
+            raise UnauthenticatedError("API key is malformed.")
+        key_id, secret = parsed
+        async with self._uow.begin() as repos:
+            stored = await repos.api_keys.lookup(key_id)
+        given = hashlib.sha256(secret.encode()).digest()
+        if stored is None or not hmac.compare_digest(stored.secret_hash, given):
+            raise UnauthenticatedError("API key is unknown or revoked.")
+        async with self._uow.begin(tenant_id=stored.tenant_id) as repos:
+            tenant = await repos.tenants.get(stored.tenant_id)
+            if stored.revoked_at is not None or tenant is None or tenant.status != "active":
+                raise UnauthenticatedError("API key is unknown or revoked.")  # DB-17
+            await repos.api_keys.touch_last_used(key_id)
+        return Principal(stored.tenant_id, "api_key", key_id, frozenset(stored.scopes))
+
+    @staticmethod
+    def principal_of(member: TenantMember) -> Principal:
+        # shortcut: owners get every scope and other roles read-only; V1.1 brings the role
+        # matrix of RB-1.3 section 6 (FR-AUTH-04)
+        scopes = SCOPES if member.role == "owner" else {s for s in SCOPES if s.endswith(":read")}
+        return Principal(member.tenant_id, "user", member.user_id, frozenset(scopes))
 
     async def _new_session(self, repos: Repositories, user_id: str) -> NewSession:
         token = SESSION_PREFIX + secrets.token_urlsafe(32)

@@ -4,7 +4,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from webhooks.api.dependencies import request_id, tenant_member
+from webhooks.api.dependencies import cursors, request_id, tenant_member
+from webhooks.api.pagination import Cursor, Cursors, Limit
 from webhooks.api.schemas.api_keys import ApiKeyCreate, ApiKeyCreated, ApiKeyOut, ApiKeyPage
 from webhooks.domain.accounts import TenantMember
 from webhooks.domain.api_keys import ApiKey
@@ -14,6 +15,9 @@ router = APIRouter(prefix="/v1/api-keys", tags=["api keys"])
 
 Member = Annotated[TenantMember, Depends(tenant_member)]
 RequestId = Annotated[str | None, Depends(request_id)]
+Pages = Annotated[Cursors, Depends(cursors)]
+
+_LISTING = "api_keys:created_at_desc"  # what a cursor is bound to (FR-API-02)
 
 
 def _service(request: Request) -> ApiKeyService:
@@ -46,9 +50,14 @@ async def create_key(
 
 
 @router.get("")
-async def list_keys(member: Member, service: Service) -> ApiKeyPage:
-    keys = await service.list(member)
-    return ApiKeyPage(data=[ApiKeyOut.model_validate(_fields(k)) for k in keys], next_cursor=None)
+async def list_keys(
+    member: Member, service: Service, pages: Pages, limit: Limit = 50, cursor: Cursor = None
+) -> ApiKeyPage:
+    keys = await service.list(member, limit + 1, pages.decode(cursor, _LISTING))
+    shown, next_cursor = pages.page(keys, limit, _LISTING, lambda k: (k.created_at, k.id))
+    return ApiKeyPage(
+        data=[ApiKeyOut.model_validate(_fields(k)) for k in shown], next_cursor=next_cursor
+    )
 
 
 @router.delete("/{key_id}", status_code=204)

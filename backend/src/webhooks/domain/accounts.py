@@ -43,6 +43,16 @@ class TenantMember:
 
 
 @dataclass(frozen=True)
+class Principal:
+    """Who is calling a tenant route, and what they may do there (C.8.2, FR-AUTH-05)."""
+
+    tenant_id: str
+    actor_type: str  # user or api_key, as in audit_events
+    actor_id: str
+    scopes: frozenset[str]
+
+
+@dataclass(frozen=True)
 class StoredSession:
     user_id: str
     expires_at: datetime

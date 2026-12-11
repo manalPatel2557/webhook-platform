@@ -33,6 +33,7 @@ def client(
     database: None, monkeypatch: pytest.MonkeyPatch, clock: MovableClock
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("WEBHOOK_APP_DATABASE_URL", _url("APP", "webhooks_test"))
+    monkeypatch.setenv("WEBHOOK_CURSOR_KEY", "test-cursor-key-" + "x" * 32)
     with TestClient(create_app(clock)) as client:  # runs the lifespan: engine and services
         yield client
 

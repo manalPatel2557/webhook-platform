@@ -183,6 +183,20 @@ class SqlJobRepository:
         )
         return Started(count, started_at)
 
+    async def delivery_input(self, lease: Lease) -> tuple[str, bytes] | None:
+        row = (
+            await self._conn.execute(
+                text(
+                    "SELECT e.url, m.body FROM delivery_jobs j"
+                    " JOIN endpoints e ON e.tenant_id = j.tenant_id AND e.id = j.endpoint_id"
+                    " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
+                    " WHERE j.id = :job AND j.status = 'in_flight' AND j.fencing_token = :token"
+                ),
+                {"job": lease.job_id, "token": lease.token},
+            )
+        ).first()
+        return None if row is None else (row.url, bytes(row.body))
+
     async def renew(self, lease: Lease) -> bool:
         result = await self._conn.execute(
             text(

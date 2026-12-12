@@ -9,7 +9,13 @@ import logging
 import random
 from collections.abc import Callable
 
-from webhooks.core.errors import TransientDatabaseError
+from webhooks.core.clock import Clock
+from webhooks.core.errors import (
+    HttpsRequiredError,
+    KeyProviderUnavailableError,
+    TransientDatabaseError,
+    UrlNotAllowedError,
+)
 from webhooks.domain.audit import AuditEvent
 from webhooks.domain.delivery import (
     DEFER_DELAY,
@@ -20,13 +26,15 @@ from webhooks.domain.delivery import (
     Started,
     decide,
 )
-from webhooks.domain.ports import UnitOfWork
-from webhooks.domain.retry_classes import RetryClassTable
+from webhooks.domain.ports import SecretCipher, Signer, Transport, UnitOfWork, UrlGuard
+from webhooks.domain.retry_classes import ErrorClass, RetryClassTable
+from webhooks.domain.secrets import context
 
 log = logging.getLogger(__name__)
 
 RECORD_TRIES = 4  # the first try and up to 3 retries (C.5.6)
 GONE = "gone"  # disabled_reason after a 410 (FR-DEL-11)
+USER_AGENT = "WebhookPlatform/1.0"
 
 
 class DeliveryService:
@@ -35,12 +43,65 @@ class DeliveryService:
         uow: UnitOfWork,
         worker_id: str,
         table: RetryClassTable,
+        *,
+        cipher: SecretCipher,
+        guard: UrlGuard,
+        transport: Transport,
+        sign: Signer,
+        clock: Clock,
         jitter: Callable[[], float] = random.random,
     ) -> None:
         self._uow = uow
         self._worker = worker_id
         self._table = table
+        self._cipher = cipher
+        self._guard = guard
+        self._transport = transport
+        self._sign = sign
+        self._clock = clock
         self._jitter = jitter
+
+    async def deliver(self, lease: Lease) -> bool:
+        """One attempt for a claimed job (C.7.8): True if its result was recorded.
+
+        The caller renews the lease while this runs; no transaction is open during the POST.
+        """
+        async with self._uow.begin(tenant_id=lease.tenant_id) as repos:
+            target = await repos.jobs.delivery_input(lease)
+            versions = await repos.secrets.active_versions(lease.endpoint_id, self._clock.now())
+        if target is None:
+            return False  # the lease was lost before we began
+        url, body = target
+        try:
+            keys = [
+                await self._cipher.open(
+                    v.sealed, context(lease.tenant_id, lease.endpoint_id, v.version)
+                )
+                for v in versions
+            ]
+        except KeyProviderUnavailableError:
+            log.warning("Key provider unavailable; deferring", extra={"job_id": lease.job_id})
+            await self.defer(lease)
+            return False
+        started = await self.start(lease)
+        if started is None:
+            return False
+        try:
+            addresses = await self._guard.check(url)  # again at every attempt (FR-END-02)
+        except (UrlNotAllowedError, HttpsRequiredError) as refused:
+            unresolvable = any(d["code"] == "unresolvable" for d in refused.details or [])
+            outcome = Outcome(None, ErrorClass.DNS if unresolvable else ErrorClass.SSRF_BLOCKED)
+        else:
+            timestamp = int(self._clock.now().timestamp())  # refreshed on every retry
+            headers = {
+                "content-type": "application/json",
+                "user-agent": USER_AGENT,
+                "webhook-id": lease.message_id,
+                "webhook-timestamp": str(timestamp),
+                "webhook-signature": self._sign(lease.message_id, timestamp, body, keys),
+            }
+            outcome = await self._transport.post(url, addresses[0], headers, body)
+        return await self.record(lease, started, outcome)
 
     async def due_tenants(self, limit: int) -> list[str]:
         async with self._uow.begin() as repos:  # a lookup function: no tenant context needed

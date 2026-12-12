@@ -15,12 +15,22 @@ import asyncpg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from webhooks.core.errors import TransientDatabaseError
+from webhooks.core.clock import SystemClock
+from webhooks.core.errors import (
+    KeyProviderUnavailableError,
+    TransientDatabaseError,
+    UrlNotAllowedError,
+    WebhookError,
+)
 from webhooks.core.ids import new_id
 from webhooks.db.session import SqlRepositories, SqlUnitOfWork
 from webhooks.domain.delivery import Outcome
 from webhooks.domain.ports import UnitOfWork
 from webhooks.domain.retry_classes import ErrorClass, parse_retry_class_table
+from webhooks.domain.secrets import SealedSecret, context
+from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.key_provider.local import LocalKeyProvider
+from webhooks.security.signing import signature_header
 from webhooks.services.delivery import DeliveryService
 
 from ..conftest import _url
@@ -87,8 +97,53 @@ async def _endpoint(owner: asyncpg.Connection, shop: Shop, jobs: int) -> str:
     return endpoint
 
 
-def _worker(uow: UnitOfWork, name: str = "w1") -> DeliveryService:
-    return DeliveryService(uow, name, TABLE, jitter=lambda: 0.0)
+class FakeGuard:
+    def __init__(self, refusal: WebhookError | None = None) -> None:
+        self._refusal = refusal
+
+    async def check(self, url: str) -> list[str]:
+        if self._refusal is not None:
+            raise self._refusal
+        return ["203.0.113.7"]
+
+
+class FakeTransport:
+    def __init__(self, outcome: Outcome = OK) -> None:
+        self.outcome = outcome
+        self.sent: list[tuple[str, str, dict[str, str], bytes]] = []
+
+    async def post(self, url: str, address: str, headers: dict[str, str], body: bytes) -> Outcome:
+        self.sent.append((url, address, headers, body))
+        return self.outcome
+
+
+class DownCipher(EnvelopeCipher):
+    async def open(self, sealed: SealedSecret, context: bytes) -> bytes:
+        raise KeyProviderUnavailableError("provider timed out")
+
+
+CIPHER = EnvelopeCipher(LocalKeyProvider(bytes(32)))
+
+
+def _worker(
+    uow: UnitOfWork,
+    name: str = "w1",
+    *,
+    guard: FakeGuard | None = None,
+    transport: FakeTransport | None = None,
+    cipher: EnvelopeCipher = CIPHER,
+) -> DeliveryService:
+    return DeliveryService(
+        uow,
+        name,
+        TABLE,
+        cipher=cipher,
+        guard=guard or FakeGuard(),
+        transport=transport or FakeTransport(),
+        sign=signature_header,
+        clock=SystemClock(),
+        jitter=lambda: 0.0,
+    )
 
 
 async def _job(owner: asyncpg.Connection, job: str) -> asyncpg.Record:
@@ -482,3 +537,96 @@ def test_only_the_claim_sets_in_flight() -> None:
         for path in (BACKEND / "src" / "webhooks" / "db").rglob("*.py")
     ]
     assert [f for f in found if f[1]] == [("jobs.py", 1)]
+
+
+# ---------------------------------------------------------------- one whole attempt (C.7.8)
+
+SECRET = bytes(range(32))
+
+
+async def _signed_endpoint(owner: asyncpg.Connection, shop: Shop) -> str:
+    endpoint = await _endpoint(owner, shop, 1)
+    sealed = await CIPHER.seal(SECRET, context(shop.tenant, endpoint, 1))
+    await owner.execute(
+        "INSERT INTO endpoint_secrets (tenant_id, endpoint_id, version, scheme, ciphertext,"
+        " nonce, wrapped_data_key, data_key_id, valid_from)"
+        " VALUES ($1, $2, 1, 'v1', $3, $4, $5, $6, now() - interval '1 min')",
+        shop.tenant,
+        endpoint,
+        sealed.ciphertext,
+        sealed.nonce,
+        sealed.wrapped_data_key,
+        sealed.data_key_id,
+    )
+    return endpoint
+
+
+async def test_deliver_signs_and_sends_the_stored_bytes_to_the_checked_address(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    await _signed_endpoint(owner, shop)
+    transport = FakeTransport()
+    w = _worker(uow, transport=transport)
+    [lease] = await w.claim(shop.tenant)
+    assert await w.deliver(lease)
+
+    [(url, address, headers, body)] = transport.sent
+    assert (url, address, body) == ("https://hooks.example.com/h", "203.0.113.7", b"{}")
+    assert headers["webhook-id"] == shop.message
+    timestamp = int(headers["webhook-timestamp"])
+    assert headers["webhook-signature"] == signature_header(
+        shop.message, timestamp, b"{}", [SECRET]
+    )
+    assert headers["content-type"] == "application/json"
+    assert headers["user-agent"] == "WebhookPlatform/1.0"
+    assert (await _job(owner, lease.job_id))["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("code", "error_class", "status"),
+    [("private_address", "ssrf_blocked", "dead"), ("unresolvable", "dns", "retrying")],
+)
+async def test_a_url_refused_at_attempt_time_is_recorded_not_sent(
+    uow: SqlUnitOfWork,
+    owner: asyncpg.Connection,
+    shop: Shop,
+    code: str,
+    error_class: str,
+    status: str,
+) -> None:
+    await _signed_endpoint(owner, shop)
+    refusal = UrlNotAllowedError("no", [{"field": "url", "code": code, "message": "no"}])
+    transport = FakeTransport()
+    w = _worker(uow, guard=FakeGuard(refusal), transport=transport)
+    [lease] = await w.claim(shop.tenant)
+    assert await w.deliver(lease)
+    assert transport.sent == []
+    [attempt] = await _attempts(owner, lease.job_id)
+    assert (attempt["error_class"], attempt["latency_ms"]) == (error_class, None)
+    assert (await _job(owner, lease.job_id))["status"] == status
+
+
+async def test_deliver_defers_when_the_key_provider_is_down(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    await _signed_endpoint(owner, shop)
+    transport = FakeTransport()
+    w = _worker(uow, transport=transport, cipher=DownCipher(LocalKeyProvider(bytes(32))))
+    [lease] = await w.claim(shop.tenant)
+    assert not await w.deliver(lease)
+    assert transport.sent == []
+    assert await _attempts(owner, lease.job_id) == []
+    job = await _job(owner, lease.job_id)
+    assert (job["status"], job["attempt_count"]) == ("pending", 0)
+
+
+async def test_deliver_with_a_lost_lease_sends_nothing(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    await _signed_endpoint(owner, shop)
+    transport = FakeTransport()
+    w = _worker(uow, transport=transport)
+    [lease] = await w.claim(shop.tenant)
+    await owner.execute("UPDATE delivery_jobs SET fencing_token = 99 WHERE id = $1", lease.job_id)
+    assert not await w.deliver(lease)
+    assert transport.sent == []

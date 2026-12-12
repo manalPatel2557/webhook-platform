@@ -6,6 +6,7 @@ records are designed against real use. `Clock` is in core.
 """
 
 import builtins
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -241,11 +242,29 @@ class JobRepository(Protocol):
 
     async def attempt_finished(self, lease: Lease, started: Started) -> bool: ...
 
+    async def delivery_input(self, lease: Lease) -> tuple[str, bytes] | None:
+        """(endpoint URL, stored body bytes) while the lease holds, else None."""
+        ...
+
 
 class UrlGuard(Protocol):
-    async def check(self, url: str) -> None:
-        """Raises HttpsRequiredError or UrlNotAllowedError (FR-END-02, FR-END-10)."""
+    async def check(self, url: str) -> list[str]:
+        """The checked IP addresses; raises HttpsRequiredError or UrlNotAllowedError
+        (FR-END-02, FR-END-10)."""
         ...
+
+
+class Transport(Protocol):
+    """The only way out to a customer server (FR-END-02, FR-DEL-02, FR-DEL-09)."""
+
+    async def post(self, url: str, address: str, headers: dict[str, str], body: bytes) -> Outcome:
+        """POST `body` to `address`, with the URL's host as Host and TLS name. Network
+        failures come back as an Outcome, never as an exception."""
+        ...
+
+
+# signature_header(msg_id, timestamp, body, keys) of security/signing.py (FR-DEL-01)
+Signer = Callable[[str, int, bytes, Sequence[bytes]], str]
 
 
 class AuditLog(Protocol):

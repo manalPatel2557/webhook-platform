@@ -58,7 +58,8 @@ class SsrfGuard:
         self._allow_http = allow_http
         self._resolve = resolve
 
-    async def check(self, url: str) -> None:
+    async def check(self, url: str) -> list[str]:
+        """The public addresses of the URL's host; the worker connects to one of them."""
         host, port, literal = self._parse(url)
         if literal is not None:
             addresses: list[Address] = [literal]
@@ -72,6 +73,7 @@ class SsrfGuard:
                 raise _refuse("unresolvable", "The host name does not resolve.")
         if not all(is_public(a) for a in addresses):
             raise _refuse("private_address", "The host resolves to a non-public address.")
+        return [str(a) for a in addresses]
 
     def _parse(self, url: str) -> tuple[str, int, Address | None]:
         """(host, port, IP literal or None) of a URL that passes the static checks."""

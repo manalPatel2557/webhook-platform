@@ -91,6 +91,13 @@ class UnknownEventTypeError(WebhookError):
     code = "unknown_event_type"
 
 
+class KeyProviderUnavailableError(WebhookError):
+    """The key provider cannot unwrap a data key right now (T4): the delivery is deferred
+    without using up an attempt (FR-SEC-06)."""
+
+    code = "unavailable"
+
+
 class TransientDatabaseError(WebhookError):
     """A deadlock, lock timeout or lost connection: the transaction rolled back, so retrying
     it is safe when every write is fenced (C.5.6). The API answers 503."""

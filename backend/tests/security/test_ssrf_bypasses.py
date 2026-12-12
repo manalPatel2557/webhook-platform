@@ -44,7 +44,8 @@ def _guard(allow_http: bool = False) -> SsrfGuard:
     ],
 )
 async def test_public_urls_pass(url: str) -> None:
-    await _guard().check(url)
+    [address] = await _guard().check(url)  # the worker connects to this one (no 2nd lookup)
+    assert address in {"93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}
 
 
 @pytest.mark.parametrize(

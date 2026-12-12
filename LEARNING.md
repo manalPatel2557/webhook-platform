@@ -46,6 +46,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 36 | Idempotency keys: `INSERT ... ON CONFLICT DO UPDATE ... WHERE`, waiting on a unique index, deferred foreign keys, fingerprints | `db/repositories/messages.py`, `services/ingestion.py` | ☐ | ☐ | |
 | 37 | Reading a raw request body: `parse_float=Decimal`, NaN and lone surrogates, size limits, documenting a hand-parsed body in OpenAPI | `api/routes/v1/messages.py` | ☐ | ☐ | |
 | 38 | Work queues in PostgreSQL: `FOR NO KEY UPDATE SKIP LOCKED`, leases, fencing tokens, lock order, data-modifying CTEs, retrying deadlocks | `db/repositories/jobs.py`, `services/delivery.py` | ☐ | ☐ | |
+| 39 | Outbound HTTP safely: pinning a checked IP, TLS SNI and certificate names, httpx streams and timeouts | `security/http_transport.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -107,6 +108,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/domain/delivery.py` | Lease, outcome and `decide`: what RECORD writes (C.6) | 2, 11, 38 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/jobs.py` | CLAIM, ATTEMPT START, RENEW, defer and RECORD SQL (C.5.6) | 15, 38 | ☐ | ☐ |
 | `backend/src/webhooks/services/delivery.py` | One transaction per step; RECORD retries | 25, 38 | ☐ | ☐ |
+| `backend/src/webhooks/security/http_transport.py` | The pinned-IP POST: Host, SNI, no redirects, no proxies, 15 s (FR-END-02) | 39 | ☐ | ☐ |
+| `backend/tests/security/test_http_transport.py` | Local TLS servers prove pinning, SNI and error classes | 39 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -137,6 +140,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- The transport opens a new HTTP client for every attempt, so no TLS connection is reused. A shared pool keys connections by IP and could reuse one opened for another host name. Revisit with the M7 benchmark.
+
+- Response capture (FR-LOG-02, off by default per tenant) is not built: the body is never read, so `response_excerpt` stays null. It needs the redaction module of C.7; decide its milestone.
+
+- A URL that fails the attempt-time check because its host no longer resolves is recorded as `dns` (long retry); any other refusal is `ssrf_blocked` (no retry).
 
 - C.5.9 asks for rotation with 10,000 jobs per endpoint; the test uses 200, because the order, not the volume, is under test. The volume belongs in the M7 benchmark.
 

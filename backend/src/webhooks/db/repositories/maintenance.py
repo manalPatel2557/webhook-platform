@@ -1,0 +1,157 @@
+"""The worker's housekeeping SQL (C.5.8, DB-17, C.8.6 "Deleting"; DR-06, DR-08, DR-12).
+
+Every statement except `tenants` and `purge_sessions` runs with a tenant in context, so RLS
+confines it to that tenant. Deletes go in batches of 5,000 rows, oldest first, children
+before parents, so no foreign key ever blocks and no statement holds locks for long.
+"""
+
+import builtins
+
+from sqlalchemy import TextClause, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+# Retention: a finished job goes once its message is past retention and its attempts'
+# partitions are gone; a message once it has no jobs (its idempotency record cascades).
+_OLD_JOBS = text(
+    "DELETE FROM delivery_jobs WHERE (tenant_id, id) IN ("
+    " SELECT j.tenant_id, j.id FROM delivery_jobs j"
+    " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
+    " WHERE m.created_at < now() - make_interval(days => :days) AND j.finished_at IS NOT NULL"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_attempts a"
+    "  WHERE a.tenant_id = j.tenant_id AND a.job_id = j.id)"
+    " ORDER BY m.created_at LIMIT 5000)"
+)
+_OLD_MESSAGES = text(
+    "DELETE FROM messages WHERE (tenant_id, id) IN ("
+    " SELECT m.tenant_id, m.id FROM messages m"
+    " WHERE m.created_at < now() - make_interval(days => :days)"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+    "  WHERE j.tenant_id = m.tenant_id AND j.message_id = m.id)"
+    " ORDER BY m.created_at LIMIT 5000)"
+)
+# Soft-deleted resources (C.8.6): an endpoint that is deleted, or belongs to an archived
+# application, loses its secrets once nothing of it is in flight, and goes itself (filters
+# and secrets cascade) once retention has removed its jobs; an archived application goes
+# once it has no endpoints and no messages.
+_GONE_SECRETS = text(
+    "DELETE FROM endpoint_secrets s WHERE EXISTS ("
+    " SELECT 1 FROM endpoints e LEFT JOIN applications a"
+    "  ON a.tenant_id = e.tenant_id AND a.id = e.application_id"
+    " WHERE e.tenant_id = s.tenant_id AND e.id = s.endpoint_id"
+    " AND (e.deleted_at IS NOT NULL OR a.archived_at IS NOT NULL))"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j WHERE j.tenant_id = s.tenant_id"
+    "  AND j.endpoint_id = s.endpoint_id AND j.status = 'in_flight')"
+)
+_GONE_ENDPOINTS = text(
+    "DELETE FROM endpoints e USING applications a"
+    " WHERE a.tenant_id = e.tenant_id AND a.id = e.application_id"
+    " AND (e.deleted_at IS NOT NULL OR a.archived_at IS NOT NULL)"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+    "  WHERE j.tenant_id = e.tenant_id AND j.endpoint_id = e.id)"
+)
+_GONE_APPLICATIONS = text(
+    "DELETE FROM applications a WHERE a.archived_at IS NOT NULL"
+    " AND NOT EXISTS (SELECT 1 FROM endpoints e"
+    "  WHERE e.tenant_id = a.tenant_id AND e.application_id = a.id)"
+    " AND NOT EXISTS (SELECT 1 FROM messages m"
+    "  WHERE m.tenant_id = a.tenant_id AND m.application_id = a.id)"
+)
+# Tenant deletion (DB-17), children first; the tenant row and audit_events stay. A job being
+# sent stays until its sender records the result, and so does everything it refers to.
+_TENANT_ROWS = [
+    text(
+        "DELETE FROM delivery_attempts WHERE (tenant_id, id, started_at) IN ("
+        " SELECT tenant_id, id, started_at FROM delivery_attempts LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM delivery_jobs WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM delivery_jobs WHERE status <> 'in_flight' LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM idempotency_records WHERE (tenant_id, idempotency_key) IN ("
+        " SELECT tenant_id, idempotency_key FROM idempotency_records LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM messages WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM messages m WHERE NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+        "  WHERE j.tenant_id = m.tenant_id AND j.message_id = m.id) LIMIT 5000)"
+    ),
+    text(  # filters and secrets cascade
+        "DELETE FROM endpoints WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM endpoints e WHERE NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+        "  WHERE j.tenant_id = e.tenant_id AND j.endpoint_id = e.id) LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM applications WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM applications a"
+        " WHERE NOT EXISTS (SELECT 1 FROM endpoints e"
+        "  WHERE e.tenant_id = a.tenant_id AND e.application_id = a.id)"
+        " AND NOT EXISTS (SELECT 1 FROM messages m"
+        "  WHERE m.tenant_id = a.tenant_id AND m.application_id = a.id) LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM event_types WHERE (tenant_id, name) IN ("
+        " SELECT tenant_id, name FROM event_types LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM api_keys WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM api_keys LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM memberships WHERE (tenant_id, user_id) IN ("
+        " SELECT tenant_id, user_id FROM memberships LIMIT 5000)"
+    ),
+]
+
+
+class SqlMaintenanceRepository:
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    async def _count(self, statement: TextClause, params: dict[str, int] | None = None) -> int:
+        result = await self._conn.execute(statement, params or {})
+        return result.rowcount
+
+    async def tenants(self) -> builtins.list[tuple[str, str]]:
+        result = await self._conn.execute(
+            text("SELECT id, status FROM tenants WHERE status <> 'deleted' ORDER BY id")
+        )
+        return [(row.id, row.status) for row in result]
+
+    async def purge_sessions(self) -> int:
+        purged: int = await self._conn.scalar(text("SELECT lookup.purge_sessions()"))
+        return purged
+
+    async def purge_idempotency(self) -> int:
+        return await self._count(
+            text(
+                "DELETE FROM idempotency_records WHERE (tenant_id, idempotency_key) IN ("
+                " SELECT tenant_id, idempotency_key FROM idempotency_records"
+                " WHERE expires_at < now() LIMIT 5000)"
+            )
+        )
+
+    async def purge_retention(self, days: int) -> int:
+        jobs = await self._count(_OLD_JOBS, {"days": days})
+        return jobs + await self._count(_OLD_MESSAGES, {"days": days})
+
+    async def remove_deleted_resources(self) -> int:
+        removed = await self._count(_GONE_SECRETS)
+        removed += await self._count(_GONE_ENDPOINTS)
+        return removed + await self._count(_GONE_APPLICATIONS)
+
+    async def purge_tenant(self) -> int:
+        for statement in _TENANT_ROWS:
+            if deleted := await self._count(statement):
+                return deleted
+        return 0
+
+    async def finish_tenant_deletion(self, tenant_id: str) -> None:
+        await self._conn.execute(
+            text(
+                "UPDATE tenants SET name = NULL, status = 'deleted'"
+                " WHERE id = :id AND status = 'deleting'"
+                " AND NOT EXISTS (SELECT 1 FROM delivery_jobs)"  # a send still in flight
+            ),
+            {"id": tenant_id},
+        )

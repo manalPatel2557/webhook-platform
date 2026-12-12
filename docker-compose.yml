@@ -60,12 +60,18 @@ services:
     environment:
       WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker:${WEBHOOK_WORKER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}  # maintenance deletes older jobs
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
     secrets:
       - master_key
     read_only: true
     restart: unless-stopped
     stop_grace_period: 30s  # NFR-REL-04: sends in flight get 25 s after SIGTERM
+    healthcheck:  # /readyz on port 8001: PostgreSQL and the key provider (FR-OPS-03)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     depends_on:
       migrate:
         condition: service_completed_successfully

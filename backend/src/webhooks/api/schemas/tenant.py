@@ -1,4 +1,4 @@
-"""Routes 5-6: tenant settings (FR-LOG-02)."""
+"""Routes 5-6 and 34: tenant settings (FR-LOG-02) and deletion (DB-17)."""
 
 from pydantic import BaseModel, Field
 
@@ -18,3 +18,9 @@ class TenantPatch(Request):
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     response_capture: bool | None = None
+
+
+class TenantDeletion(BaseModel):
+    """Route 34: the request is accepted; rows go within 7 days (DR-12)."""
+
+    deletion_requested_at: Timestamp

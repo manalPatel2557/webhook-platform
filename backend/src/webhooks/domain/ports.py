@@ -34,6 +34,10 @@ class TenantRepository(Protocol):
 
     async def add(self, tenant_id: str, name: str) -> None: ...
 
+    async def request_deletion(self, tenant_id: str) -> datetime | None:
+        """`active` to `deleting` (DB-17); the request time, or None if not active."""
+        ...
+
     async def get(self, tenant_id: str) -> Tenant | None: ...
 
     async def update_settings(
@@ -78,6 +82,10 @@ After = tuple[datetime, str] | None
 
 
 class ApiKeyRepository(Protocol):
+    async def revoke_all(self) -> None:
+        """Every key of the tenant in context (DB-17)."""
+        ...
+
     async def add(
         self, key: ApiKey, secret_hash: bytes, created_by: str, tenant_id: str
     ) -> None: ...
@@ -145,6 +153,10 @@ class EndpointRepository(Protocol):
     """Deleted endpoints are invisible to every method except the bulk disable."""
 
     async def add(self, endpoint: Endpoint) -> None: ...
+
+    async def disable_every(self, reason: str) -> builtins.list[str]:
+        """Every enabled endpoint of the tenant in context; their IDs (DB-17)."""
+        ...
 
     async def count_locked(self, application_id: str) -> int:
         """Non-deleted endpoints of the application, holding its row lock until commit so two
@@ -286,6 +298,31 @@ class LogRepository(Protocol):
     ) -> builtins.list[Attempt]: ...
 
 
+class MaintenanceRepository(Protocol):
+    """The worker's housekeeping (C.5.8, DB-17, C.8.6 deleting). Each purge deletes at most
+    BATCH rows of the tenant in context and returns how many."""
+
+    async def tenants(self) -> builtins.list[tuple[str, str]]:
+        """(id, status) of every tenant not yet deleted; `tenants` has no RLS."""
+        ...
+
+    async def purge_sessions(self) -> int: ...
+
+    async def purge_idempotency(self) -> int: ...
+
+    async def purge_retention(self, days: int) -> int: ...
+
+    async def remove_deleted_resources(self) -> int: ...
+
+    async def purge_tenant(self) -> int:
+        """One batch of the tenant's rows, children first; 0 when nothing more can go now."""
+        ...
+
+    async def finish_tenant_deletion(self, tenant_id: str) -> None:
+        """Clear the name and mark it deleted, unless a send is still in flight."""
+        ...
+
+
 class UrlGuard(Protocol):
     async def check(self, url: str) -> list[str]:
         """The checked IP addresses; raises HttpsRequiredError or UrlNotAllowedError
@@ -354,6 +391,9 @@ class Repositories(Protocol):
 
     @property
     def logs(self) -> LogRepository: ...
+
+    @property
+    def maintenance(self) -> MaintenanceRepository: ...
 
 
 class UnitOfWork(Protocol):

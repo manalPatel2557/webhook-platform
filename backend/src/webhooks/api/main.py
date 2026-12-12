@@ -21,6 +21,7 @@ from webhooks.api.routes.v1 import (
     auth,
     endpoints,
     event_types,
+    health,
     messages,
     tenant,
 )
@@ -36,6 +37,7 @@ from webhooks.services.applications import ApplicationService
 from webhooks.services.auth import AuthService
 from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
+from webhooks.services.health import HealthService
 from webhooks.services.ingestion import IngestionService
 from webhooks.services.logs import LogService
 from webhooks.services.replay import ReplayService
@@ -67,6 +69,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         app.state.ingestion = IngestionService(uow, now)
         app.state.logs = LogService(uow)
         app.state.replays = ReplayService(uow)
+        app.state.health = HealthService(uow)  # the API needs PostgreSQL only (FR-OPS-03)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()
@@ -81,6 +84,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
     )
     errors.install(app)
     middleware.install(app)
+    app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(tenant.router)
     app.include_router(api_keys.router)

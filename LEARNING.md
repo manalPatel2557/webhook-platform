@@ -52,6 +52,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 42 | Optional SQL filters without building SQL (`CAST(:x AS text) IS NULL OR ...`), `CROSS JOIN LATERAL` with aggregates, returning raw JSON bytes from FastAPI | `db/repositories/logs.py`, `api/routes/v1/messages.py` | ☐ | ☐ | |
 | 43 | `SELECT DISTINCT ON` for "newest row per group"; inserting several rows from parallel arrays with `unnest` | `db/repositories/jobs.py` | ☐ | ☐ | |
 | 44 | Regular expressions for redaction; why redacting too much is the safe failure; UTF-8-safe truncation | `security/redaction.py` | ☐ | ☐ | |
+| 45 | Deleting in batches (`DELETE ... WHERE key IN (SELECT ... LIMIT n)`); why a DELETE needs SELECT on the columns it filters; deleting children before parents | `db/repositories/maintenance.py` | ☐ | ☐ | |
+| 46 | Liveness versus readiness; `asyncio.start_server` and a minimal HTTP response; `asyncio.timeout` | `worker/health.py`, `services/health.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -130,6 +132,13 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/security/redaction.py` | Redaction and 4 KB cap of captured response bodies | 44 | ☐ | ☐ |
 | `backend/tests/security/test_redaction.py` | Redaction cases, size cap, bad UTF-8 | 44 | ☐ | ☐ |
 | `backend/tests/integration/api/test_replay.py` | Replay targets, refusals, scope, audit | 43 | ☐ | ☐ |
+| `backend/src/webhooks/services/maintenance.py` | Hourly housekeeping: retention, cleanup, tenant deletion | 45 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/maintenance.py` | Batched deletes, children first | 45 | ☐ | ☐ |
+| `backend/src/webhooks/services/health.py` | Readiness checks with a time limit | 46 | ☐ | ☐ |
+| `backend/src/webhooks/worker/health.py` | The worker's probes on a bare asyncio server | 46 | ☐ | ☐ |
+| `backend/migrations/versions/0005_worker_maintenance_reads.py` | Column reads the worker's deletes need | 45 | ☐ | ☐ |
+| `backend/tests/integration/db/test_maintenance.py` | Retention, cleanup, in-flight hold, worker probes | 45 | ☐ | ☐ |
+| `backend/tests/integration/api/test_tenant_deletion.py` | Route 34 end to end, API probes | 45 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -160,6 +169,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- Every worker runs the maintenance loop, so with several workers the passes overlap. The batched deletes are safe to run twice at once (a row already deleted is simply skipped), but they do the work twice; a PostgreSQL advisory lock would let one worker run it. Decide before scaling the worker.
+
+- Route 34 returns 202 with `{"deletion_requested_at"}`; C.8.6 gives no body. A second delete gets 403 `not_a_member`, not 404 or 409, because membership checks already ignore the tenant. Record both in the SDLC record.
+
+- Retention deletes only finished jobs, so a job still retrying keeps its message past the retention window until it finishes. Replays of a message close to the window may lose their history soon after.
 
 - Route 32's response is `{"data": [{"endpoint_id", "job_id"}]}`; C.8.6 says only "new job IDs". Replay to all with no enabled original endpoint returns 202 with an empty list rather than an error. A named endpoint that never got the message is 422 `validation_failed` with detail code `not_delivered`, because C.8.3 has no code of its own for it. Record all three in the SDLC record.
 

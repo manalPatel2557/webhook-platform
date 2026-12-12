@@ -219,6 +219,16 @@ class SqlEndpointRepository:
             {"id": endpoint_id, "pause": pause},
         )
 
+    async def disable_every(self, reason: str) -> builtins.list[str]:
+        result = await self._conn.execute(
+            text(
+                "UPDATE endpoints SET enabled = false, disabled_reason = :reason,"
+                " disabled_at = now(), updated_at = now() WHERE enabled RETURNING id"
+            ),
+            {"reason": reason},
+        )  # RLS limits it to the tenant in context
+        return list(result.scalars())
+
     async def disable_all(self, application_id: str, reason: str) -> builtins.list[str]:
         result = await self._conn.execute(
             text(

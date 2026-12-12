@@ -1,17 +1,18 @@
-"""Routes 5-6 (design C.8.6): read and change the tenant's settings."""
+"""Routes 5-6 and 34 (design C.8.6): read and change the tenant's settings, or delete it."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
-from webhooks.api.dependencies import tenant_member
-from webhooks.api.schemas.tenant import TenantOut, TenantPatch
+from webhooks.api.dependencies import request_id, tenant_member
+from webhooks.api.schemas.tenant import TenantDeletion, TenantOut, TenantPatch
 from webhooks.domain.accounts import Tenant, TenantMember
 from webhooks.services.tenants import TenantService
 
 router = APIRouter(prefix="/v1/tenant", tags=["tenant"])
 
 Member = Annotated[TenantMember, Depends(tenant_member)]
+RequestId = Annotated[str | None, Depends(request_id)]
 
 
 def _service(request: Request) -> TenantService:
@@ -41,3 +42,11 @@ async def get_tenant(member: Member, service: Service) -> TenantOut:
 async def update_tenant(body: TenantPatch, member: Member, service: Service) -> TenantOut:
     tenant = await service.update(member, name=body.name, response_capture=body.response_capture)
     return _out(tenant)
+
+
+@router.delete("", status_code=202)
+async def delete_tenant(member: Member, service: Service, rid: RequestId) -> TenantDeletion:
+    """Owner only. Revokes every API key and disables every endpoint now; the worker removes
+    all rows except the audit log within 7 days (DB-17, DR-12)."""
+    requested = await service.request_deletion(member, rid)
+    return TenantDeletion(deletion_requested_at=requested)

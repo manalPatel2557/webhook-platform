@@ -5,6 +5,93 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Healthz",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Healthz Healthz Get"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readyz",
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency is down"
+          }
+        }
+      }
+    },
     "/v1/auth/register": {
       "post": {
         "tags": [
@@ -291,6 +378,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/webhooks__api__schemas__tenant__TenantOut"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "tenant"
+        ],
+        "summary": "Delete Tenant",
+        "description": "Owner only. Revokes every API key and disables every endpoint now; the worker removes\nall rows except the audit log within 7 days (DB-17, DR-12).",
+        "operationId": "delete_tenant_v1_tenant_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The tenant to act in: ten_...",
+              "title": "X-Tenant-Id"
+            },
+            "description": "The tenant to act in: ten_..."
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantDeletion"
                 }
               }
             }
@@ -4058,6 +4203,20 @@
           "valid_until"
         ],
         "title": "SigningOut"
+      },
+      "TenantDeletion": {
+        "properties": {
+          "deletion_requested_at": {
+            "type": "string",
+            "title": "Deletion Requested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deletion_requested_at"
+        ],
+        "title": "TenantDeletion",
+        "description": "Route 34: the request is accepted; rows go within 7 days (DR-12)."
       },
       "TenantPatch": {
         "properties": {

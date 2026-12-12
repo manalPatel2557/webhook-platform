@@ -1,8 +1,12 @@
-"""Tenant settings (routes 5-6, FR-LOG-02)."""
+"""Tenant settings and deletion (routes 5-6 and 34; FR-LOG-02, DB-17, DR-12)."""
+
+from datetime import datetime
 
 from webhooks.core.errors import ForbiddenError, NotFoundError
 from webhooks.domain.accounts import Tenant, TenantMember
+from webhooks.domain.audit import AuditEvent
 from webhooks.domain.ports import UnitOfWork
+from webhooks.services.endpoints import disable_and_cancel
 
 
 class TenantService:
@@ -26,3 +30,27 @@ class TenantService:
                 member.tenant_id, name=name, response_capture=response_capture
             )
         return await self.get(member)
+
+    async def request_deletion(self, member: TenantMember, request_id: str | None) -> datetime:
+        """DB-17: one transaction stops the tenant; the worker removes its rows later. From
+        here its keys fail with 401, its members get 403, and nothing new is delivered."""
+        if member.role != "owner":
+            raise ForbiddenError("Only the tenant owner can delete it.")
+        async with self._uow.begin(tenant_id=member.tenant_id) as repos:
+            requested = await repos.tenants.request_deletion(member.tenant_id)
+            if requested is None:  # already being deleted by a concurrent request
+                raise NotFoundError("Tenant not found.")
+            await repos.api_keys.revoke_all()
+            await disable_and_cancel(repos, await repos.endpoints.disable_every("tenant_deleted"))
+            await repos.audit.append(
+                AuditEvent(
+                    member.tenant_id,
+                    "user",
+                    member.user_id,
+                    "tenant.deletion_requested",
+                    "tenant",
+                    member.tenant_id,
+                    request_id,
+                )
+            )
+        return requested

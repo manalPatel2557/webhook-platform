@@ -75,6 +75,11 @@ class SqlApiKeyRepository:
             {"id": key_id},
         )
 
+    async def revoke_all(self) -> None:
+        await self._conn.execute(
+            text("UPDATE api_keys SET revoked_at = now() WHERE revoked_at IS NULL")
+        )  # RLS limits it to the tenant in context
+
     async def revoke(self, key_id: str) -> bool | None:
         revoked = await self._conn.execute(
             text(

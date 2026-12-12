@@ -1,5 +1,7 @@
 """Tenants (FR-AUTH-01). A global table: no RLS; column grants limit each role (C.5.4)."""
 
+from datetime import datetime
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -43,3 +45,13 @@ class SqlTenantRepository:
             ),
             {"id": tenant_id, "name": name, "capture": response_capture},
         )
+
+    async def request_deletion(self, tenant_id: str) -> datetime | None:
+        requested: datetime | None = await self._conn.scalar(
+            text(
+                "UPDATE tenants SET status = 'deleting', deletion_requested_at = now()"
+                " WHERE id = :id AND status = 'active' RETURNING deletion_requested_at"
+            ),
+            {"id": tenant_id},
+        )
+        return requested

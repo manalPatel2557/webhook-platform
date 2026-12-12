@@ -183,19 +183,51 @@ class SqlJobRepository:
         )
         return Started(count, started_at)
 
-    async def delivery_input(self, lease: Lease) -> tuple[str, bytes] | None:
+    async def delivery_input(self, lease: Lease) -> tuple[str, bytes, bool] | None:
         row = (
             await self._conn.execute(
                 text(
-                    "SELECT e.url, m.body FROM delivery_jobs j"
+                    "SELECT e.url, m.body, t.response_capture FROM delivery_jobs j"
                     " JOIN endpoints e ON e.tenant_id = j.tenant_id AND e.id = j.endpoint_id"
                     " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
+                    " JOIN tenants t ON t.id = j.tenant_id"
                     " WHERE j.id = :job AND j.status = 'in_flight' AND j.fencing_token = :token"
                 ),
                 {"job": lease.job_id, "token": lease.token},
             )
         ).first()
-        return None if row is None else (row.url, bytes(row.body))
+        return None if row is None else (row.url, bytes(row.body), row.response_capture)
+
+    async def originals(self, message_id: str) -> dict[str, str]:
+        result = await self._conn.execute(
+            text(
+                "SELECT DISTINCT ON (endpoint_id) endpoint_id, id FROM delivery_jobs"
+                " WHERE message_id = :message ORDER BY endpoint_id, created_at DESC, id DESC"
+            ),
+            {"message": message_id},
+        )
+        return {row.endpoint_id: row.id for row in result}
+
+    async def add_replays(
+        self, message_id: str, replay_of: dict[str, str]
+    ) -> builtins.list[tuple[str, str]]:
+        created = [(endpoint, new_id("job")) for endpoint in replay_of]
+        await self._conn.execute(
+            text(
+                "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
+                " replay_of_job_id) SELECT current_setting('app.tenant_id'), r.id, :message,"
+                " r.endpoint_id, 'pending', r.replay_of FROM unnest(CAST(:ids AS text[]),"
+                " CAST(:endpoints AS text[]), CAST(:replay_of AS text[]))"
+                " AS r(id, endpoint_id, replay_of)"
+            ),
+            {
+                "message": message_id,
+                "ids": [job for _, job in created],
+                "endpoints": [endpoint for endpoint, _ in created],
+                "replay_of": [replay_of[endpoint] for endpoint, _ in created],
+            },
+        )
+        return created
 
     async def renew(self, lease: Lease) -> bool:
         result = await self._conn.execute(

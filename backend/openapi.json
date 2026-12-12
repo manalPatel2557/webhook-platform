@@ -2333,6 +2333,108 @@
         }
       }
     },
+    "/v1/apps/{app}/messages/{message_id}/replay": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Replay Message",
+        "description": "New jobs for the message, never a changed message (FR-LOG-03, DR-07). Without a body,\nevery endpoint that originally got it and is still enabled; audited.",
+        "operationId": "replay_message_v1_apps__app__messages__message_id__replay_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Message Id"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With a user session: the tenant to act in",
+              "title": "X-Tenant-Id"
+            },
+            "description": "With a user session: the tenant to act in"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReplayRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayAccepted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/apps/{app}/messages/{message_id}/attempts": {
       "get": {
         "tags": [
@@ -3822,6 +3924,59 @@
           "expires_at"
         ],
         "title": "RegisterResponse"
+      },
+      "ReplayAccepted": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayedJob"
+            },
+            "type": "array",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "ReplayAccepted",
+        "description": "Route 32: one new job per endpoint; each is sent with the message's own webhook-id."
+      },
+      "ReplayRequest": {
+        "properties": {
+          "endpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReplayRequest"
+      },
+      "ReplayedJob": {
+        "properties": {
+          "endpoint_id": {
+            "type": "string",
+            "title": "Endpoint Id"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint_id",
+          "job_id"
+        ],
+        "title": "ReplayedJob"
       },
       "SecretOut": {
         "properties": {

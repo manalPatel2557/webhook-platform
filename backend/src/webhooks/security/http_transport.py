@@ -3,7 +3,8 @@
 The request goes to the IP address the SSRF guard just checked, so the name is never resolved
 a second time (no DNS rebinding). The Host header, TLS SNI and certificate check still use the
 URL's own host name. Redirects are not followed, environment proxies are ignored, and the
-whole request has 15 seconds. The response body is never read; closing the stream drops it.
+whole request has 15 seconds. The response body is read only when the tenant turned capture
+on, and then only its first 4 KB, redacted (FR-LOG-02); closing the stream drops the rest.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ import httpx
 
 from webhooks.domain.delivery import Outcome
 from webhooks.domain.retry_classes import ErrorClass
+from webhooks.security.redaction import MAX_BYTES, redact
 
 TIMEOUT = 15.0  # seconds, the whole request (FR-DEL-02)
 
@@ -34,7 +36,9 @@ class PinnedTransport:
         self._timeout = timeout
         self._verify = verify or ssl.create_default_context()  # built once: it is slow
 
-    async def post(self, url: str, address: str, headers: dict[str, str], body: bytes) -> Outcome:
+    async def post(
+        self, url: str, address: str, headers: dict[str, str], body: bytes, *, capture: bool
+    ) -> Outcome:
         target = httpx.URL(url)
         pinned = target.copy_with(host=address)
         headers = {**headers, "host": target.netloc.decode("ascii")}
@@ -56,6 +60,7 @@ class PinnedTransport:
                         status = response.status_code
                         retry_after = tuple(response.headers.get_list("retry-after"))
                         date = response.headers.get("date")
+                        excerpt = await _excerpt(response) if capture else None
             except (httpx.HTTPError, TimeoutError, OSError) as error:
                 return Outcome(_ms(began), _failure(error))
         if 200 <= status < 300:
@@ -64,7 +69,21 @@ class PinnedTransport:
             error_class = ErrorClass.REDIRECT
         else:
             error_class = ErrorClass.HTTP
-        return Outcome(_ms(began), error_class, status, retry_after, date)
+        return Outcome(_ms(began), error_class, status, retry_after, date, excerpt)
+
+
+async def _excerpt(response: httpx.Response) -> str | None:
+    """At most 4 KB of the body, redacted. A body that breaks off is no reason to call the
+    request failed: its status already arrived."""
+    raw = b""
+    try:
+        async for chunk in response.aiter_bytes():
+            raw += chunk
+            if len(raw) >= MAX_BYTES:
+                break
+    except httpx.HTTPError:
+        return None
+    return redact(raw)
 
 
 def _ms(began: float) -> int:

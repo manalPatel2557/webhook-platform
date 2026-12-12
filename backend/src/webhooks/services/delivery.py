@@ -71,7 +71,7 @@ class DeliveryService:
             versions = await repos.secrets.active_versions(lease.endpoint_id, self._clock.now())
         if target is None:
             return False  # the lease was lost before we began
-        url, body = target
+        url, body, capture = target
         try:
             keys = [
                 await self._cipher.open(
@@ -100,7 +100,7 @@ class DeliveryService:
                 "webhook-timestamp": str(timestamp),
                 "webhook-signature": self._sign(lease.message_id, timestamp, body, keys),
             }
-            outcome = await self._transport.post(url, addresses[0], headers, body)
+            outcome = await self._transport.post(url, addresses[0], headers, body, capture=capture)
         return await self.record(lease, started, outcome)
 
     async def due_tenants(self, limit: int) -> list[str]:

@@ -1,4 +1,4 @@
-"""Routes 27-29 (design C.8.6): send a message, list messages, show one with its deliveries."""
+"""Routes 27-29 and 32 (design C.8.6): send, list, show and replay messages."""
 
 import json
 from dataclasses import asdict
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, ValidationError
 
-from webhooks.api.dependencies import authorize, cursors
+from webhooks.api.dependencies import authorize, cursors, request_id
 from webhooks.api.pagination import Cursor, Cursors, Limit
 from webhooks.api.schemas.messages import (
     DeliveryOut,
@@ -19,6 +19,9 @@ from webhooks.api.schemas.messages import (
     MessageHead,
     MessageOut,
     MessagePage,
+    ReplayAccepted,
+    ReplayedJob,
+    ReplayRequest,
 )
 from webhooks.core.errors import BadRequestError, PayloadTooLargeError
 from webhooks.domain.accounts import Principal
@@ -27,12 +30,15 @@ from webhooks.domain.logs import MessageFilter, MessageStatus
 from webhooks.domain.messages import MAX_REQUEST_BYTES
 from webhooks.services.ingestion import IngestionService
 from webhooks.services.logs import LogService
+from webhooks.services.replay import ReplayService
 
 router = APIRouter(prefix="/v1/apps/{app}/messages", tags=["messages"])
 
 Writer = Annotated[Principal, Depends(authorize("messages:write"))]
 Reader = Annotated[Principal, Depends(authorize("messages:read"))]
 Pages = Annotated[Cursors, Depends(cursors)]
+Replayer = Annotated[Principal, Depends(authorize("replay:write"))]
+RequestId = Annotated[str | None, Depends(request_id)]
 IdempotencyKey = Annotated[
     str | None,
     Header(
@@ -57,6 +63,14 @@ def _logs(request: Request) -> LogService:
 
 
 Logs = Annotated[LogService, Depends(_logs)]
+
+
+def _replays(request: Request) -> ReplayService:
+    service: ReplayService = request.app.state.replays
+    return service
+
+
+Replays = Annotated[ReplayService, Depends(_replays)]
 
 
 def _no_constants(name: str) -> NoReturn:
@@ -137,3 +151,19 @@ async def get_message(app: str, message_id: str, who: Reader, logs: Logs) -> Res
     # the stored bytes go in as they are: parsing them again could change a number (DB-07)
     content = head[:-1].encode() + b',"body":' + found.body + b"}"
     return Response(content, media_type="application/json")
+
+
+@router.post("/{message_id}/replay", status_code=202)
+async def replay_message(
+    app: str,
+    message_id: str,
+    who: Replayer,
+    replays: Replays,
+    rid: RequestId,
+    body: ReplayRequest | None = None,
+) -> ReplayAccepted:
+    """New jobs for the message, never a changed message (FR-LOG-03, DR-07). Without a body,
+    every endpoint that originally got it and is still enabled; audited."""
+    endpoint_id = body.endpoint_id if body else None
+    created = await replays.replay(who, app, message_id, endpoint_id, rid)
+    return ReplayAccepted(data=[ReplayedJob(endpoint_id=e, job_id=j) for e, j in created])

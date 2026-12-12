@@ -114,7 +114,9 @@ async def test_posts_to_the_pinned_address_with_the_url_host(
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # ignored (FR-END-02)
     server = await serve(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
     url = f"https://{HOST}:{server.port}/hooks?shop=1"
-    outcome = await _transport(tls).post(url, "127.0.0.1", {"webhook-id": "msg_1"}, b'{"a":1}')
+    outcome = await _transport(tls).post(
+        url, "127.0.0.1", {"webhook-id": "msg_1"}, b'{"a":1}', capture=False
+    )
     assert (outcome.error, outcome.status_code) == (None, 204)
     assert outcome.latency_ms is not None
     [request] = server.requests
@@ -129,7 +131,9 @@ async def test_a_redirect_is_a_failure_and_not_followed(serve: Serve, tls: Tls) 
     server = await serve(
         b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n"
     )
-    outcome = await _transport(tls).post(f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}")
+    outcome = await _transport(tls).post(
+        f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}", capture=False
+    )
     assert (outcome.error, outcome.status_code) == (ErrorClass.REDIRECT, 302)
     assert len(server.requests) == 1
 
@@ -139,7 +143,9 @@ async def test_429_keeps_every_retry_after_and_the_date(serve: Serve, tls: Tls) 
         b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nRetry-After: 5\r\n"
         b"Date: Sat, 12 Dec 2026 12:00:00 GMT\r\nContent-Length: 4\r\n\r\nslow"
     )
-    outcome = await _transport(tls).post(f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}")
+    outcome = await _transport(tls).post(
+        f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}", capture=False
+    )
     assert (outcome.error, outcome.status_code) == (ErrorClass.HTTP, 429)
     assert outcome.retry_after == ("120", "5")
     assert outcome.response_date == "Sat, 12 Dec 2026 12:00:00 GMT"
@@ -149,22 +155,47 @@ async def test_429_keeps_every_retry_after_and_the_date(serve: Serve, tls: Tls) 
 async def test_a_certificate_for_another_name_is_a_tls_failure(serve: Serve, tls: Tls) -> None:
     server = await serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
     outcome = await _transport(tls).post(
-        f"https://other.example.test:{server.port}/", "127.0.0.1", {}, b"{}"
+        f"https://other.example.test:{server.port}/", "127.0.0.1", {}, b"{}", capture=False
     )
     assert (outcome.error, outcome.status_code) == (ErrorClass.TLS, None)
     assert server.requests == []
 
 
 async def test_a_closed_port_is_a_connect_failure(tls: Tls) -> None:
-    outcome = await _transport(tls).post(f"https://{HOST}:9/", "127.0.0.1", {}, b"{}")
+    outcome = await _transport(tls).post(
+        f"https://{HOST}:9/", "127.0.0.1", {}, b"{}", capture=False
+    )
     assert outcome.error is ErrorClass.CONNECT
 
 
 async def test_a_slow_receiver_times_out(serve: Serve, tls: Tls) -> None:
     server = await serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", hang=True)
     outcome = await _transport(tls, timeout=0.5).post(
-        f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}"
+        f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}", capture=False
     )
     assert outcome.error is ErrorClass.TIMEOUT
     assert outcome.latency_ms is not None
     assert outcome.latency_ms < 2000
+
+
+async def test_capture_reads_at_most_4_kb_and_redacts(serve: Serve, tls: Tls) -> None:
+    echo = b"Authorization: Bearer abc\n" + b"x" * 20_000
+    server = await serve(
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: %d\r\n\r\n" % len(echo) + echo
+    )
+    url = f"https://{HOST}:{server.port}/"
+    captured = await _transport(tls).post(url, "127.0.0.1", {}, b"{}", capture=True)
+    assert captured.status_code == 401
+    assert captured.excerpt is not None
+    assert captured.excerpt.startswith("Authorization: Bearer [REDACTED]")
+    assert "abc" not in captured.excerpt
+    assert len(captured.excerpt.encode()) <= 4096
+    off = await _transport(tls).post(url, "127.0.0.1", {}, b"{}", capture=False)
+    assert off.excerpt is None  # capture is off by default per tenant (FR-LOG-02)
+
+
+async def test_a_body_that_breaks_off_keeps_its_status(serve: Serve, tls: Tls) -> None:
+    server = await serve(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+    url = f"https://{HOST}:{server.port}/"
+    outcome = await _transport(tls).post(url, "127.0.0.1", {}, b"{}", capture=True)
+    assert (outcome.error, outcome.status_code, outcome.excerpt) == (None, 200, None)

@@ -117,6 +117,18 @@ class PayloadTooLargeError(WebhookError):
     code = "payload_too_large"
 
 
+class EndpointDisabledError(WebhookError):
+    """A replay targets a disabled endpoint (FR-END-09, C.8.3)."""
+
+    code = "endpoint_disabled"
+
+
+class FieldError(WebhookError):
+    """One field is valid in form but not in meaning; `details` names it (C.8.3)."""
+
+    code = "validation_failed"
+
+
 class QuotaExceededError(WebhookError):
     """The application already has the maximum number of endpoints (FR-ING-04)."""
 

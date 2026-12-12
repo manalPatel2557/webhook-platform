@@ -38,6 +38,7 @@ from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
 from webhooks.services.ingestion import IngestionService
 from webhooks.services.logs import LogService
+from webhooks.services.replay import ReplayService
 from webhooks.services.tenants import TenantService
 
 
@@ -65,6 +66,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         app.state.endpoints = EndpointService(uow, guard, cipher, now)
         app.state.ingestion = IngestionService(uow, now)
         app.state.logs = LogService(uow)
+        app.state.replays = ReplayService(uow)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()

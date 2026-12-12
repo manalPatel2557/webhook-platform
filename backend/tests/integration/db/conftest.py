@@ -103,9 +103,13 @@ class FakeTransport:
     def __init__(self, outcome: Outcome = OK) -> None:
         self.outcome = outcome
         self.sent: list[tuple[str, str, dict[str, str], bytes]] = []
+        self.captured: list[bool] = []
 
-    async def post(self, url: str, address: str, headers: dict[str, str], body: bytes) -> Outcome:
+    async def post(
+        self, url: str, address: str, headers: dict[str, str], body: bytes, *, capture: bool
+    ) -> Outcome:
         self.sent.append((url, address, headers, body))
+        self.captured.append(capture)
         return self.outcome
 
 

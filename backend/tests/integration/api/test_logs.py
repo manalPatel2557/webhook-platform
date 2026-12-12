@@ -27,8 +27,8 @@ _ATTEMPT = (
 )
 
 
-@pytest.fixture
-def owner(client: TestClient) -> Headers:
+def shop_owner(client: TestClient) -> Headers:
+    """A new tenant's owner, with event types and an application called shop."""
     body = register(client, new_email()).json()
     headers = bearer(body["session_token"], body["tenant"]["id"])
     for name in ("invoice.paid", "user.created"):
@@ -36,6 +36,11 @@ def owner(client: TestClient) -> Headers:
     client.post("/v1/apps", json={"name": "Shop", "external_id": "shop"}, headers=headers)
     _sql("SELECT * FROM maintain_attempt_partitions(current_date, 1, 90)")
     return headers
+
+
+@pytest.fixture
+def owner(client: TestClient) -> Headers:
+    return shop_owner(client)
 
 
 def _send(client: TestClient, owner: Headers, event_type: str, data: str = "{}") -> str:

@@ -50,6 +50,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 40 | asyncio task management: create_task, wait with FIRST_COMPLETED and timeouts, cancellation, signal handlers | `worker/dispatcher.py`, `worker/main.py` | ☐ | ☐ | |
 | 41 | How PostgreSQL may evaluate WHERE conditions in any order; CASE to force an order | `migrations/versions/0004_fix_partition_date_parse.py` | ☐ | ☐ | |
 | 42 | Optional SQL filters without building SQL (`CAST(:x AS text) IS NULL OR ...`), `CROSS JOIN LATERAL` with aggregates, returning raw JSON bytes from FastAPI | `db/repositories/logs.py`, `api/routes/v1/messages.py` | ☐ | ☐ | |
+| 43 | `SELECT DISTINCT ON` for "newest row per group"; inserting several rows from parallel arrays with `unnest` | `db/repositories/jobs.py` | ☐ | ☐ | |
+| 44 | Regular expressions for redaction; why redacting too much is the safe failure; UTF-8-safe truncation | `security/redaction.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -124,6 +126,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/services/logs.py` | Routes 28–31, scoped to one application | 25, 42 | ☐ | ☐ |
 | `backend/src/webhooks/api/routes/v1/attempts.py` | Routes 30–31 | 42 | ☐ | ☐ |
 | `backend/tests/integration/api/test_logs.py` | Log filters, paging, exact bodies, isolation, scopes | 42 | ☐ | ☐ |
+| `backend/src/webhooks/services/replay.py` | Route 32: replay to original endpoints, audited | 43 | ☐ | ☐ |
+| `backend/src/webhooks/security/redaction.py` | Redaction and 4 KB cap of captured response bodies | 44 | ☐ | ☐ |
+| `backend/tests/security/test_redaction.py` | Redaction cases, size cap, bad UTF-8 | 44 | ☐ | ☐ |
+| `backend/tests/integration/api/test_replay.py` | Replay targets, refusals, scope, audit | 43 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -154,6 +160,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- Route 32's response is `{"data": [{"endpoint_id", "job_id"}]}`; C.8.6 says only "new job IDs". Replay to all with no enabled original endpoint returns 202 with an empty list rather than an error. A named endpoint that never got the message is 422 `validation_failed` with detail code `not_delivered`, because C.8.3 has no code of its own for it. Record all three in the SDLC record.
+
+- A replay that commits while the same endpoint is being disabled can leave a pending job on a disabled endpoint (the disable's cancel does not see the uncommitted job). It is never sent, because the claim reads only enabled endpoints; it would be sent if the endpoint is enabled again. Ingestion has the same window. Lock the endpoint row in both if that matters.
+
+- The capture patterns are broad on purpose and will sometimes hide harmless text (any key containing "key", for example). Reading the excerpt counts toward the 15-second limit, so a receiver that sends headers fast and then trickles the body ends as a timeout.
 
 - Route 31's `status` filter is not defined in C.8.6. M6 reads it as `succeeded` (a recorded attempt with no error) and `failed` (any recorded error); an attempt still running matches neither. Record it in the SDLC record.
 

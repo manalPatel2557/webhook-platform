@@ -33,6 +33,7 @@ STATUS = {
     "conflict": 409,
     "idempotency_conflict": 409,
     "quota_exceeded": 409,
+    "endpoint_disabled": 409,
     "payload_too_large": 413,
     "unsupported_media_type": 415,
     "unknown_event_type": 422,

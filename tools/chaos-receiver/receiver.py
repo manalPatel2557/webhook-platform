@@ -9,6 +9,7 @@ The path picks the behaviour:
     /retry-after/<value>     429 with that Retry-After, for example /retry-after/120
     /redirect                302 to the cloud metadata address, which must not be followed
     /flaky/<percent>         500 that share of the time, otherwise 200
+    /echo                    200 with the request's headers and body (tests response capture)
 GET /log returns every request received as JSON. With CHAOS_SECRET set to an endpoint's
 `whsec_` secret, each entry says whether its signature verified (FR-DEL-01).
 
@@ -75,6 +76,8 @@ class Receiver(BaseHTTPRequestHandler):
             self._answer(429, {"Retry-After": arg})
         elif mode == "redirect":
             self._answer(302, {"Location": "http://169.254.169.254/latest/meta-data/"})
+        elif mode == "echo":
+            self._answer(200, body=bytes(self.headers) + body)
         elif mode == "flaky":
             failed = random.random() * 100 < float(arg)  # noqa: S311 (a test fault, not a secret)
             self._answer(500 if failed else 200)

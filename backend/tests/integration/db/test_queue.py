@@ -440,6 +440,7 @@ async def test_deliver_signs_and_sends_the_stored_bytes_to_the_checked_address(
     )
     assert headers["content-type"] == "application/json"
     assert headers["user-agent"] == "WebhookPlatform/1.0"
+    assert transport.captured == [False]  # capture is off by default (FR-LOG-02)
     assert (await _job(owner, lease.job_id))["status"] == "succeeded"
 
 
@@ -491,3 +492,17 @@ async def test_deliver_with_a_lost_lease_sends_nothing(
     await owner.execute("UPDATE delivery_jobs SET fencing_token = 99 WHERE id = $1", lease.job_id)
     assert not await w.deliver(lease)
     assert transport.sent == []
+
+
+async def test_deliver_captures_only_when_the_tenant_turned_it_on(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    await _signed_endpoint(owner, shop)
+    await owner.execute("UPDATE tenants SET response_capture = true WHERE id = $1", shop.tenant)
+    transport = FakeTransport(Outcome(12, status_code=200, excerpt="thanks"))
+    w = _worker(uow, transport=transport)
+    [lease] = await w.claim(shop.tenant)
+    assert await w.deliver(lease)
+    assert transport.captured == [True]
+    [attempt] = await _attempts(owner, lease.job_id)
+    assert attempt["response_excerpt"] == "thanks"

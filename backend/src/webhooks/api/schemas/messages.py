@@ -54,6 +54,21 @@ class MessageDetailOut(MessageHead):
     body: dict[str, Any]
 
 
+class ReplayRequest(Request):
+    endpoint_id: str | None = None  # omitted: every original endpoint still enabled
+
+
+class ReplayedJob(BaseModel):
+    endpoint_id: str
+    job_id: str
+
+
+class ReplayAccepted(BaseModel):
+    """Route 32: one new job per endpoint; each is sent with the message's own webhook-id."""
+
+    data: list[ReplayedJob]
+
+
 class AttemptOut(BaseModel):
     id: str
     job_id: str

@@ -249,8 +249,19 @@ class JobRepository(Protocol):
 
     async def attempt_finished(self, lease: Lease, started: Started) -> bool: ...
 
-    async def delivery_input(self, lease: Lease) -> tuple[str, bytes] | None:
-        """(endpoint URL, stored body bytes) while the lease holds, else None."""
+    async def delivery_input(self, lease: Lease) -> tuple[str, bytes, bool] | None:
+        """(endpoint URL, stored body bytes, the tenant's response capture) while the lease
+        holds, else None."""
+        ...
+
+    async def originals(self, message_id: str) -> dict[str, str]:
+        """Each endpoint that got a job for the message, with its newest job (FR-LOG-03)."""
+        ...
+
+    async def add_replays(
+        self, message_id: str, replay_of: dict[str, str]
+    ) -> builtins.list[tuple[str, str]]:
+        """A pending job per endpoint, linked to the job it replays; (endpoint, new job)."""
         ...
 
 
@@ -285,9 +296,12 @@ class UrlGuard(Protocol):
 class Transport(Protocol):
     """The only way out to a customer server (FR-END-02, FR-DEL-02, FR-DEL-09)."""
 
-    async def post(self, url: str, address: str, headers: dict[str, str], body: bytes) -> Outcome:
+    async def post(
+        self, url: str, address: str, headers: dict[str, str], body: bytes, *, capture: bool
+    ) -> Outcome:
         """POST `body` to `address`, with the URL's host as Host and TLS name. Network
-        failures come back as an Outcome, never as an exception."""
+        failures come back as an Outcome, never as an exception. With `capture`, the first
+        4 KB of the response come back redacted as the excerpt (FR-LOG-02)."""
         ...
 
 

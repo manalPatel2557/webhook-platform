@@ -91,6 +91,18 @@ class UnknownEventTypeError(WebhookError):
     code = "unknown_event_type"
 
 
+class IdempotencyConflictError(WebhookError):
+    """The idempotency key was used for a different request (FR-ING-02)."""
+
+    code = "idempotency_conflict"
+
+
+class PayloadTooLargeError(WebhookError):
+    """The envelope is above the size limit (FR-ING-05, DR-04)."""
+
+    code = "payload_too_large"
+
+
 class QuotaExceededError(WebhookError):
     """The application already has the maximum number of endpoints (FR-ING-04)."""
 

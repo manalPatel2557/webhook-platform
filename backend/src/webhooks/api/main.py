@@ -14,7 +14,15 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.api import errors, middleware
 from webhooks.api.pagination import Cursors
-from webhooks.api.routes.v1 import api_keys, applications, auth, endpoints, event_types, tenant
+from webhooks.api.routes.v1 import (
+    api_keys,
+    applications,
+    auth,
+    endpoints,
+    event_types,
+    messages,
+    tenant,
+)
 from webhooks.api.schemas.common import ErrorOut
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
@@ -27,6 +35,7 @@ from webhooks.services.applications import ApplicationService
 from webhooks.services.auth import AuthService
 from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
+from webhooks.services.ingestion import IngestionService
 from webhooks.services.tenants import TenantService
 
 
@@ -52,6 +61,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         # fails closed: no key file, no start (NFR-SEC-06)
         cipher = EnvelopeCipher(LocalKeyProvider.from_file(os.environ["WEBHOOK_MASTER_KEY_FILE"]))
         app.state.endpoints = EndpointService(uow, guard, cipher, now)
+        app.state.ingestion = IngestionService(uow, now)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()
@@ -72,6 +82,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
     app.include_router(applications.router)
     app.include_router(event_types.router)
     app.include_router(endpoints.router)
+    app.include_router(messages.router)
     return app
 
 

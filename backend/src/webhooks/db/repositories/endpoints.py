@@ -36,6 +36,11 @@ _AFTER = text(
     " WHERE e.application_id = :app AND e.deleted_at IS NULL AND (e.created_at, e.id) < (:at, :id)"
     " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
 )
+_ENABLED = text(
+    "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
+    " ORDER BY f.pattern) AS filters, NULL AS signing FROM endpoints e"
+    " WHERE e.application_id = :app AND e.enabled AND e.deleted_at IS NULL"
+)
 _ADD_FILTERS = text(
     "INSERT INTO endpoint_filters (tenant_id, endpoint_id, pattern)"
     " SELECT current_setting('app.tenant_id'), :id, unnest(CAST(:patterns AS text[]))"
@@ -171,6 +176,10 @@ class SqlEndpointRepository:
             ),
             {"id": endpoint_id, "reason": DELETED},
         )
+
+    async def list_enabled(self, application_id: str) -> builtins.list[Endpoint]:
+        result = await self._conn.execute(_ENABLED, {"app": application_id})
+        return [_endpoint(row) for row in result]
 
     async def disable_all(self, application_id: str, reason: str) -> builtins.list[str]:
         result = await self._conn.execute(

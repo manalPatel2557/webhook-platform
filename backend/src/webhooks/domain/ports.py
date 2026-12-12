@@ -16,6 +16,7 @@ from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
+from webhooks.domain.messages import Accepted, IdempotencyRecord
 from webhooks.domain.secrets import SealedSecret, SecretVersion
 
 
@@ -171,6 +172,28 @@ class EndpointRepository(Protocol):
         """Disables every enabled endpoint of the application; returns their IDs."""
         ...
 
+    async def list_enabled(self, application_id: str) -> builtins.list[Endpoint]:
+        """For fan-out: at most the quota of 50 (DB-11)."""
+        ...
+
+
+class IngestionRepository(Protocol):
+    """The ingestion transaction (C.5.5): claim the key first, then the message and its jobs."""
+
+    async def claim_idempotency_key(
+        self, key: str, fingerprint: bytes, response: Accepted, expires_at: datetime
+    ) -> bool:
+        """False if a live record holds the key; an expired one is taken over (DB-03)."""
+        ...
+
+    async def read_idempotency(self, key: str) -> IdempotencyRecord | None: ...
+
+    async def add_message(self, application_id: str, accepted: Accepted, body: bytes) -> None: ...
+
+    async def add_jobs(
+        self, message_id: str, endpoint_ids: list[str], due_at: datetime
+    ) -> None: ...
+
 
 class SecretRepository(Protocol):
     async def add_version(self, endpoint_id: str, secret: SecretVersion) -> None: ...
@@ -228,6 +251,9 @@ class Repositories(Protocol):
 
     @property
     def secrets(self) -> SecretRepository: ...
+
+    @property
+    def ingestion(self) -> IngestionRepository: ...
 
     @property
     def jobs(self) -> JobRepository: ...

@@ -43,6 +43,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 33 | Envelope encryption: AES-256-GCM, nonces, associated data, key wrapping (RFC 3394), master-key backup | `security/encryption.py`, `security/key_provider/local.py` | ☐ | ☐ | |
 | 34 | Containers for production: multi-stage builds, non-root users, read-only filesystems, Compose secrets, one-shot migration services | `backend/Dockerfile`, `docker-compose.yml` | ☐ | ☐ | |
 | 35 | Property-based API testing: Hypothesis, Schemathesis checks, what an OpenAPI contract promises | `tests/integration/api/test_openapi_contract.py` | ☐ | ☐ | |
+| 36 | Idempotency keys: `INSERT ... ON CONFLICT DO UPDATE ... WHERE`, waiting on a unique index, deferred foreign keys, fingerprints | `db/repositories/messages.py`, `services/ingestion.py` | ☐ | ☐ | |
+| 37 | Reading a raw request body: `parse_float=Decimal`, NaN and lone surrogates, size limits, documenting a hand-parsed body in OpenAPI | `api/routes/v1/messages.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -97,6 +99,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/Dockerfile`, `backend/.dockerignore` | The one image for api, migrate and partitions | 9, 34 | ☐ | ☐ |
 | `docker-compose.yml` | postgres, migrate, api, partitions | 9, 34 | ☐ | ☐ |
 | `backend/tests/integration/api/test_openapi_contract.py` | Schemathesis over every route (M3 exit check) | 6, 35 | ☐ | ☐ |
+| `backend/src/webhooks/domain/messages.py`, `services/ingestion.py` | Send a message: envelope, size, fan-out, idempotency (FR-ING-01 to 06) | 13, 36 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/messages.py` | The ingestion SQL: claim key, message, jobs (C.5.5) | 17, 36 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/messages.py`, `api/schemas/messages.py` | Route 27 | 21, 37 | ☐ | ☐ |
+| `backend/tests/integration/api/test_messages.py` | Idempotency, concurrency, fan-out and envelope tests (M4 exit check) | 6, 36 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |
@@ -120,6 +126,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design puts Schemathesis in `tests/fuzz/`; it lives in `tests/integration/api/` to reuse the database and client fixtures. Move it if the layout matters.
 
 - Starlette's 405 `Allow` header lists only the methods of the first route that matched the path (for example `POST` on `/v1/apps`, which also has GET). Harmless; revisit if a client relies on it.
+
+- C.5.5 inserts the idempotency record (with the stored response) before reading the endpoints, but the response includes `endpoints_matched`, so M4 reads the endpoints first. Record this order in the SDLC record.
+
+- The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.8.3 has no code for 405; the API answers `method_not_allowed`. Add it to the error table in the SDLC record.
 

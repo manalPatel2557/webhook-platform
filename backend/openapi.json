@@ -1947,6 +1947,129 @@
           }
         }
       }
+    },
+    "/v1/apps/{app}/messages": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Send Message",
+        "operationId": "send_message_v1_apps__app__messages_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[\\x20-\\x7e]{1,255}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "1-255 printable ASCII characters; a retry with the same key gets the first answer back, for 24 hours (C.8.5)",
+              "title": "Idempotency-Key"
+            },
+            "description": "1-255 printable ASCII characters; a retry with the same key gets the first answer back, for 24 hours (C.8.5)"
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With a user session: the tenant to act in",
+              "title": "X-Tenant-Id"
+            },
+            "description": "With a user session: the tenant to act in"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageAccepted"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Error (C.8.3)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "event_type": {
+                    "maxLength": 100,
+                    "pattern": "^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)*$",
+                    "title": "Event Type",
+                    "type": "string"
+                  },
+                  "data": {
+                    "additionalProperties": true,
+                    "title": "Data",
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "event_type",
+                  "data"
+                ],
+                "title": "MessageCreate",
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2788,6 +2911,34 @@
           "role"
         ],
         "title": "MembershipOut"
+      },
+      "MessageAccepted": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "event_type": {
+            "type": "string",
+            "title": "Event Type"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "endpoints_matched": {
+            "type": "integer",
+            "title": "Endpoints Matched"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "event_type",
+          "created_at",
+          "endpoints_matched"
+        ],
+        "title": "MessageAccepted"
       },
       "RegisterRequest": {
         "properties": {

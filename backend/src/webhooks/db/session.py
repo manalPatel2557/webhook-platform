@@ -18,6 +18,7 @@ from webhooks.db.repositories.endpoints import SqlEndpointRepository
 from webhooks.db.repositories.event_types import SqlEventTypeRepository
 from webhooks.db.repositories.jobs import SqlJobRepository
 from webhooks.db.repositories.memberships import SqlMembershipRepository
+from webhooks.db.repositories.messages import SqlIngestionRepository
 from webhooks.db.repositories.secrets import SqlSecretRepository
 from webhooks.db.repositories.sessions import SqlSessionRepository
 from webhooks.db.repositories.tenants import SqlTenantRepository
@@ -36,6 +37,7 @@ class SqlRepositories:
         self.event_types = SqlEventTypeRepository(conn)
         self.endpoints = SqlEndpointRepository(conn)
         self.secrets = SqlSecretRepository(conn)
+        self.ingestion = SqlIngestionRepository(conn)
         self.jobs = SqlJobRepository(conn)
 
 

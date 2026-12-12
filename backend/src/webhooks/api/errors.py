@@ -12,6 +12,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import InterfaceError, OperationalError
 from starlette.exceptions import HTTPException
 
 from webhooks.core.errors import WebhookError
@@ -30,13 +31,16 @@ STATUS = {
     "not_found": 404,
     "method_not_allowed": 405,
     "conflict": 409,
+    "idempotency_conflict": 409,
     "quota_exceeded": 409,
+    "payload_too_large": 413,
     "unsupported_media_type": 415,
     "unknown_event_type": 422,
     "url_not_allowed": 422,
     "https_required": 422,
     "validation_failed": 422,
     "internal_error": 500,
+    "unavailable": 503,
 }
 _HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
 _LOCATIONS = ("body", "query", "path", "header")
@@ -90,6 +94,13 @@ async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(request, "validation_failed", "Request is invalid.", details)
 
 
+async def _database_down(request: Request, exc: Exception) -> JSONResponse:
+    log.warning("database unavailable: %s", type(exc).__name__)  # no details: may hold a URL
+    return error_response(
+        request, "unavailable", "The database is unavailable; nothing was stored."
+    )
+
+
 async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error")  # the traceback goes to the log, never to the client
     return error_response(request, "internal_error", "Internal error.")
@@ -99,4 +110,7 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(WebhookError, _webhook_error)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
+    # FR-ING-03: a lost database is a 503, never a 202; asyncpg refusals arrive as OSError
+    for lost in (OperationalError, InterfaceError, OSError):
+        app.add_exception_handler(lost, _database_down)
     app.add_exception_handler(Exception, _unexpected_error)

@@ -16,4 +16,6 @@ COPY migrations ./migrations
 COPY config ./config
 USER 10001:10001
 EXPOSE 8000
-CMD ["uvicorn", "webhooks.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
+# JSON logs; uvicorn's access log is off: the API writes its own line without query strings
+CMD ["uvicorn", "webhooks.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header", \
+     "--log-config", "config/logging.json"]

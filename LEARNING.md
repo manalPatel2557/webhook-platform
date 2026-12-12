@@ -54,6 +54,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 44 | Regular expressions for redaction; why redacting too much is the safe failure; UTF-8-safe truncation | `security/redaction.py` | ☐ | ☐ | |
 | 45 | Deleting in batches (`DELETE ... WHERE key IN (SELECT ... LIMIT n)`); why a DELETE needs SELECT on the columns it filters; deleting children before parents | `db/repositories/maintenance.py` | ☐ | ☐ | |
 | 46 | Liveness versus readiness; `asyncio.start_server` and a minimal HTTP response; `asyncio.timeout` | `worker/health.py`, `services/health.py` | ☐ | ☐ | |
+| 47 | Python `logging` (loggers, handlers, filters, formatters, `dictConfig`); `contextvars` and why each asyncio task sees its own values | `core/logging.py`, `api/middleware.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -139,6 +140,9 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/migrations/versions/0005_worker_maintenance_reads.py` | Column reads the worker's deletes need | 45 | ☐ | ☐ |
 | `backend/tests/integration/db/test_maintenance.py` | Retention, cleanup, in-flight hold, worker probes | 45 | ☐ | ☐ |
 | `backend/tests/integration/api/test_tenant_deletion.py` | Route 34 end to end, API probes | 45 | ☐ | ☐ |
+| `backend/src/webhooks/core/logging.py` | JSON log lines with IDs and redaction | 47 | ☐ | ☐ |
+| `backend/config/logging.json` | Uvicorn's log configuration (dictConfig) | 47 | ☐ | ☐ |
+| `backend/tests/security/test_log_redaction.py` | No secrets in logs; IDs per task | 47 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -169,6 +173,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- Logs use the standard library instead of structlog (named in the tech table): about 60 lines, no new dependency. Record the change in the SDLC record or switch if structlog's features are wanted.
+
+- The API's access line has the tenant ID once authentication has run; a request refused before that (bad key, 415) has none. Uvicorn lines from before the first request carry no IDs.
 
 - Every worker runs the maintenance loop, so with several workers the passes overlap. The batched deletes are safe to run twice at once (a row already deleted is simply skipped), but they do the work twice; a PostgreSQL advisory lock would let one worker run it. Decide before scaling the worker.
 

@@ -46,9 +46,12 @@ async def tenant_member(
     user_id: Annotated[str, Depends(session_user)],
     x_tenant_id: Annotated[str, Header(description="The tenant to act in: ten_...")],
     auth: Annotated[AuthService, Depends(auth_service)],
+    request: Request,
 ) -> TenantMember:
     """A session user acting in the tenant named by X-Tenant-Id, as a member of it."""
-    return await auth.member(user_id, x_tenant_id)
+    member = await auth.member(user_id, x_tenant_id)
+    request.state.tenant_id = member.tenant_id  # for the request's log line (NFR-OBS-02)
+    return member
 
 
 def request_id(request: Request) -> str | None:
@@ -67,6 +70,7 @@ def authorize(scope: str) -> Callable[..., Awaitable[Principal]]:
     async def principal(
         token: Annotated[str, Depends(bearer_token)],
         auth: Annotated[AuthService, Depends(auth_service)],
+        request: Request,
         x_tenant_id: Annotated[
             str | None, Header(description="With a user session: the tenant to act in")
         ] = None,
@@ -80,6 +84,7 @@ def authorize(scope: str) -> Callable[..., Awaitable[Principal]]:
             found = auth.principal_of(
                 await auth.member(await auth.authenticate(token), x_tenant_id)
             )
+        request.state.tenant_id = found.tenant_id  # for the request's log line (NFR-OBS-02)
         if not allows(found.scopes, scope):
             raise ForbiddenError(f"This needs the {scope} scope.")
         return found

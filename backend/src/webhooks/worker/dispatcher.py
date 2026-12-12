@@ -13,6 +13,7 @@ import contextlib
 import logging
 import time
 
+from webhooks.core.logging import bind
 from webhooks.domain.delivery import Lease
 from webhooks.services.delivery import DeliveryService
 
@@ -76,6 +77,7 @@ class Dispatcher:
         return claimed
 
     async def _send(self, lease: Lease) -> None:
+        bind(tenant_id=lease.tenant_id, message_id=lease.message_id)  # this task's lines only
         renewer = asyncio.create_task(self._renew(lease))
         try:
             await self._service.deliver(lease)

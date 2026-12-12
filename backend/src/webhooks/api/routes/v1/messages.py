@@ -111,6 +111,7 @@ async def send_message(
     accepted, replayed = await service.send(
         who.tenant_id, app, body.event_type, body.data, idempotency_key
     )
+    request.state.message_id = accepted.id  # for the request's log line (NFR-OBS-02)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return MessageAccepted.model_validate(asdict(accepted))

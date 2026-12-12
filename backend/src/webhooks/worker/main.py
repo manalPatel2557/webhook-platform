@@ -19,6 +19,7 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.core.clock import SystemClock
+from webhooks.core.logging import configure
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.domain.retry_classes import parse_retry_class_table
 from webhooks.security.encryption import EnvelopeCipher
@@ -80,7 +81,7 @@ async def run() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    configure()  # JSON lines with IDs and redaction (NFR-OBS-02, FR-OPS-07)
     logging.getLogger("httpx").setLevel(logging.WARNING)  # logs full URLs at INFO (FR-OPS-07)
     asyncio.run(run())
 

@@ -4,13 +4,16 @@ Messages are sent through the API; job states and attempts are then set as the o
 worker would have left them.
 """
 
+import io
 import json
+import logging
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from webhooks.core.ids import new_id
+from webhooks.core.logging import handler
 
 from .conftest import bearer, new_email, register
 from .test_messages import Headers, _endpoint, _sql
@@ -217,3 +220,37 @@ def test_bad_filters_are_rejected(client: TestClient, owner: Headers) -> None:
         response = client.get("/v1/apps/shop/messages", params=params, headers=owner)
         assert response.status_code == 422, (params, response.text)
     assert json.loads(client.get("/v1/apps/shop/messages", headers=owner).content)["data"] == []
+
+
+def test_each_request_logs_one_json_line_with_its_ids(client: TestClient, owner: Headers) -> None:
+    stream = io.StringIO()
+    out = handler(stream)
+    root = logging.getLogger()
+    level = root.level
+    root.addHandler(out)
+    root.setLevel(logging.INFO)
+    try:
+        sent = client.post(
+            "/v1/apps/shop/messages",
+            json={"event_type": "invoice.paid", "data": {}},
+            headers=owner,
+        )
+        listed = client.get("/v1/apps/shop/messages?limit=1&secret=abc", headers=owner)
+        read = client.get(f"/v1/apps/shop/messages/{sent.json()['id']}", headers=owner)
+    finally:
+        root.removeHandler(out)
+        root.setLevel(level)
+    access = [
+        line
+        for line in map(json.loads, stream.getvalue().splitlines())
+        if line["logger"] == "webhooks.access"
+    ]
+    by_request = {line["request_id"]: line for line in access}
+    send_line = by_request[sent.headers["X-Request-Id"]]
+    assert send_line["tenant_id"] == owner["X-Tenant-Id"]
+    assert send_line["message_id"] == sent.json()["id"]
+    assert send_line["status"] == 202
+    list_line = by_request[listed.headers["X-Request-Id"]]
+    assert list_line["message"] == "GET /v1/apps/shop/messages 200"
+    assert by_request[read.headers["X-Request-Id"]]["message_id"] == sent.json()["id"]
+    assert "abc" not in stream.getvalue()

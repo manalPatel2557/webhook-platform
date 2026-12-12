@@ -1,5 +1,8 @@
-# Local stack. PostgreSQL only for now; the api, worker, caddy and partitions services
-# arrive with milestones M2–M5 (design C.7.3). Start with: docker compose up -d
+# Local stack (design C.7.3): postgres, migrate, api and partitions. The worker comes in M5,
+# caddy, cloudflared and backups in M7. Start with: docker compose up -d --build
+# The api listens on http://127.0.0.1:8000.
+# shortcut: database URLs are built from the passwords, so passwords must be URL-safe
+# (letters, digits, - _ . ~); switch to separate host/user/password settings if that bites.
 # shortcut: POSTGRES_USER (webhook_owner) is a superuser in this image, which is fine for local
 # development; make the owner a plain role before any shared or hosted deployment (M7).
 # The role script runs only on an empty volume: after pulling M2, run docker compose down -v once.
@@ -23,6 +26,49 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  migrate:  # applies migrations as the owner role, then exits; the others wait for it
+    build: ./backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      WEBHOOK_OWNER_DATABASE_URL: &owner_url postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+    read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: ./backend
+    environment:
+      WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app:${WEBHOOK_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+      WEBHOOK_CURSOR_KEY: ${WEBHOOK_CURSOR_KEY:?set WEBHOOK_CURSOR_KEY in .env}
+      WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
+      WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
+    secrets:
+      - master_key
+    ports:
+      - "127.0.0.1:8000:8000"   # caddy and the tunnel front it in M7
+    read_only: true
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  partitions:  # DB-19: creates and drops delivery_attempts partitions every hour
+    build: ./backend
+    command: ["sh", "-c", "while true; do python -m webhooks.cli.admin maintain-partitions; sleep 3600; done"]
+    environment:
+      WEBHOOK_OWNER_DATABASE_URL: *owner_url
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
+    read_only: true
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+secrets:
+  master_key:  # FR-SEC-06: kept out of the image and the database; back it up separately (DR-14)
+    file: ${WEBHOOK_MASTER_KEY_FILE:?set WEBHOOK_MASTER_KEY_FILE in .env}
 
 volumes:
   pgdata:

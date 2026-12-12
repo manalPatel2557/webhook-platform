@@ -12,7 +12,7 @@ from collections.abc import Iterable
 
 _SEGMENTS = r"[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*"
 _EVENT_TYPE = re.compile(_SEGMENTS)
-_PATTERN = re.compile(rf"\*|{_SEGMENTS}(?:\.\*)?")
+FILTER = re.compile(rf"\*|{_SEGMENTS}(?:\.\*)?")
 
 
 def is_valid_event_type(name: str) -> bool:
@@ -20,7 +20,7 @@ def is_valid_event_type(name: str) -> bool:
 
 
 def is_valid_pattern(pattern: str) -> bool:
-    return _PATTERN.fullmatch(pattern) is not None
+    return FILTER.fullmatch(pattern) is not None
 
 
 def matches(pattern: str, event_type: str) -> bool:

@@ -7,7 +7,7 @@ from webhooks.domain.accounts import normalise_email
 
 
 class _Credentials(Request):
-    email: str
+    email: str = Field(max_length=254, json_schema_extra={"format": "email"})
     password: str = Field(max_length=128)  # bounds the Argon2 work one request can cause
 
     @field_validator("email")

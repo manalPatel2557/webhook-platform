@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from webhooks.api import errors, middleware
 from webhooks.api.pagination import Cursors
 from webhooks.api.routes.v1 import api_keys, applications, auth, endpoints, event_types, tenant
+from webhooks.api.schemas.common import ErrorOut
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.security.encryption import EnvelopeCipher
@@ -55,7 +56,14 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         yield
         await engine.dispose()
 
-    app = FastAPI(title="Webhook Platform", version="1.0.0", lifespan=lifespan)
+    errors_doc = {"model": ErrorOut, "description": "Error (C.8.3)"}
+    app = FastAPI(
+        title="Webhook Platform",
+        version="1.0.0",
+        lifespan=lifespan,
+        # replaces FastAPI's default 422 body, which this API never sends
+        responses={"4XX": errors_doc, "5XX": errors_doc},
+    )
     errors.install(app)
     middleware.install(app)
     app.include_router(auth.router)

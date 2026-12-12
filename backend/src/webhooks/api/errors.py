@@ -74,7 +74,9 @@ async def _webhook_error(request: Request, exc: Exception) -> JSONResponse:
 
 async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, HTTPException)
-    return error_response(request, _HTTP_CODES.get(exc.status_code, "bad_request"), exc.detail)
+    response = error_response(request, _HTTP_CODES.get(exc.status_code, "bad_request"), exc.detail)
+    response.headers.update(exc.headers or {})  # keeps Allow on a 405 (RFC 9110)
+    return response
 
 
 async def _validation_error(request: Request, exc: Exception) -> JSONResponse:

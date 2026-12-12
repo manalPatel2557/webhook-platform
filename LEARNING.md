@@ -41,6 +41,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 31 | Row locks for quotas (`SELECT ... FOR UPDATE`), soft delete, cancelling waiting jobs | `db/repositories/endpoints.py`, `services/endpoints.py` | ☐ | ☐ | |
 | 32 | Python scoping trap: a method named `list` shadows the builtin in later annotations | `domain/ports.py` (`builtins.list`) | ☐ | ☐ | |
 | 33 | Envelope encryption: AES-256-GCM, nonces, associated data, key wrapping (RFC 3394), master-key backup | `security/encryption.py`, `security/key_provider/local.py` | ☐ | ☐ | |
+| 34 | Containers for production: multi-stage builds, non-root users, read-only filesystems, Compose secrets, one-shot migration services | `backend/Dockerfile`, `docker-compose.yml` | ☐ | ☐ | |
+| 35 | Property-based API testing: Hypothesis, Schemathesis checks, what an OpenAPI contract promises | `tests/integration/api/test_openapi_contract.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -92,6 +94,9 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/db/repositories/secrets.py` | SQL for `endpoint_secrets` | 17, 33 | ☐ | ☐ |
 | `backend/tests/unit/security/test_encryption.py` | Round trip, tampering, wrong context, wrong master key | 6, 33 | ☐ | ☐ |
 | `backend/tests/security/test_ssrf_bypasses.py` | SSRF bypass suite (NFR-SEC-01) | 30 | ☐ | ☐ |
+| `backend/Dockerfile`, `backend/.dockerignore` | The one image for api, migrate and partitions | 9, 34 | ☐ | ☐ |
+| `docker-compose.yml` | postgres, migrate, api, partitions | 9, 34 | ☐ | ☐ |
+| `backend/tests/integration/api/test_openapi_contract.py` | Schemathesis over every route (M3 exit check) | 6, 35 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
 | `backend/src/webhooks/db/repositories/partitions.py` | Calls that function with bound parameters | 17, 20 | ☐ | ☐ |
@@ -111,6 +116,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design's port table (C.3) has only `KeyProvider`, but services may not import `cryptography`, so block 7 added a `SecretCipher` port that `security/encryption.py` implements. Add it to C.3 in the SDLC record.
 
 - Route 26's response shape isn't spelled out in C.8.7. It returns `{"data": [{"version", "scheme", "secret", "valid_until"}]}`. Confirm or record it.
+
+- The design puts Schemathesis in `tests/fuzz/`; it lives in `tests/integration/api/` to reuse the database and client fixtures. Move it if the layout matters.
+
+- Starlette's 405 `Allow` header lists only the methods of the first route that matched the path (for example `POST` on `/v1/apps`, which also has GET). Harmless; revisit if a client relies on it.
 
 - C.8.3 has no code for 405; the API answers `method_not_allowed`. Add it to the error table in the SDLC record.
 

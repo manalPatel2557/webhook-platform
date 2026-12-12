@@ -11,6 +11,7 @@ dependencies = [
     "fastapi>=0.115",
     "argon2-cffi>=23.1",
     "cryptography>=43",
+    "uvicorn>=0.32",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "import-linter>=2.1",
+    "schemathesis>=4.0",  # API contract tests against openapi.json
 ]
 
 [build-system]

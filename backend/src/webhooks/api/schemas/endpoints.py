@@ -7,7 +7,7 @@ from pydantic_core import PydanticCustomError
 
 from webhooks.api.schemas.common import Request, Timestamp
 from webhooks.domain.endpoints import MAX_URL_LENGTH
-from webhooks.domain.subscriptions import is_valid_pattern
+from webhooks.domain.subscriptions import FILTER, is_valid_pattern
 
 
 def _pattern(value: str) -> str:
@@ -18,7 +18,10 @@ def _pattern(value: str) -> str:
     return value
 
 
-Filter = Annotated[str, AfterValidator(_pattern)]
+# the pattern documents the check in the contract; the validator keeps the invalid_filter code
+Filter = Annotated[
+    str, AfterValidator(_pattern), Field(json_schema_extra={"pattern": f"^(?:{FILTER.pattern})$"})
+]
 Filters = Annotated[list[Filter], Field(min_length=1, max_length=50)]
 Url = Annotated[str, Field(max_length=MAX_URL_LENGTH)]  # the full checks run in the service
 Description = Annotated[str | None, Field(default=None, max_length=255)]

@@ -9,8 +9,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from webhooks.core.errors import TransientDatabaseError
 from webhooks.db.repositories.api_keys import SqlApiKeyRepository
 from webhooks.db.repositories.applications import SqlApplicationRepository
 from webhooks.db.repositories.audit import SqlAuditLog
@@ -41,6 +43,14 @@ class SqlRepositories:
         self.jobs = SqlJobRepository(conn)
 
 
+# deadlock_detected, lock_not_available (lock_timeout): C.5.6 retries the transaction
+_RETRYABLE = {"40P01", "55P03"}
+
+
+def _transient(error: DBAPIError) -> bool:
+    return error.connection_invalidated or getattr(error.orig, "sqlstate", None) in _RETRYABLE
+
+
 class SqlUnitOfWork:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
@@ -49,13 +59,20 @@ class SqlUnitOfWork:
     async def begin(
         self, *, tenant_id: str | None = None, user_id: str | None = None
     ) -> AsyncIterator[SqlRepositories]:
-        async with self._engine.begin() as conn:  # commits on success, rolls back on error
-            if tenant_id is not None:
-                await conn.execute(
-                    text("SELECT set_config('app.tenant_id', :v, true)"), {"v": tenant_id}
-                )
-            if user_id is not None:
-                await conn.execute(
-                    text("SELECT set_config('app.user_id', :v, true)"), {"v": user_id}
-                )
-            yield SqlRepositories(conn)
+        try:
+            async with self._engine.begin() as conn:  # commits on success, rolls back on error
+                if tenant_id is not None:
+                    await conn.execute(
+                        text("SELECT set_config('app.tenant_id', :v, true)"), {"v": tenant_id}
+                    )
+                if user_id is not None:
+                    await conn.execute(
+                        text("SELECT set_config('app.user_id', :v, true)"), {"v": user_id}
+                    )
+                yield SqlRepositories(conn)
+        except DBAPIError as error:
+            if _transient(error):
+                raise TransientDatabaseError(
+                    "The transaction was rolled back; retry it."
+                ) from error
+            raise

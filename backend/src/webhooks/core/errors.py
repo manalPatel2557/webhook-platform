@@ -91,6 +91,13 @@ class UnknownEventTypeError(WebhookError):
     code = "unknown_event_type"
 
 
+class TransientDatabaseError(WebhookError):
+    """A deadlock, lock timeout or lost connection: the transaction rolled back, so retrying
+    it is safe when every write is fenced (C.5.6). The API answers 503."""
+
+    code = "unavailable"
+
+
 class IdempotencyConflictError(WebhookError):
     """The idempotency key was used for a different request (FR-ING-02)."""
 

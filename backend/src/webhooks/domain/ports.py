@@ -7,13 +7,14 @@ records are designed against real use. `Clock` is in core.
 
 import builtins
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
 from webhooks.domain.api_keys import ApiKey, StoredApiKey
 from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
+from webhooks.domain.delivery import Decision, Lease, Outcome, Started
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
 from webhooks.domain.messages import Accepted, IdempotencyRecord
@@ -176,6 +177,14 @@ class EndpointRepository(Protocol):
         """For fan-out: at most the quota of 50 (DB-11)."""
         ...
 
+    async def lock_for_record(self, endpoint_id: str) -> tuple[bool, datetime]:
+        """Locks the endpoint; returns whether it is enabled, and the database time."""
+        ...
+
+    async def record_success(self, endpoint_id: str, started_at: datetime) -> None: ...
+
+    async def close_gate(self, endpoint_id: str, pause: timedelta) -> None: ...
+
 
 class IngestionRepository(Protocol):
     """The ingestion transaction (C.5.5): claim the key first, then the message and its jobs."""
@@ -204,9 +213,33 @@ class SecretRepository(Protocol):
 
 
 class JobRepository(Protocol):
+    """The API's cancel, and the worker's queue (C.5.6). Writes after a claim are fenced."""
+
     async def cancel_waiting(self, endpoint_ids: list[str], reason: str) -> int:
         """Pending and retrying jobs become cancelled; in-flight attempts finish (FR-END-09)."""
         ...
+
+    async def due_tenants(self, limit: int) -> list[str]: ...
+
+    async def claim(
+        self, tenant_id: str, worker_id: str, max_endpoints: int, per_endpoint_cap: int
+    ) -> list[Lease]:
+        """The only way a job becomes in_flight."""
+        ...
+
+    async def start_attempt(self, lease: Lease, worker_id: str) -> Started | None: ...
+
+    async def renew(self, lease: Lease) -> bool: ...
+
+    async def defer(self, lease: Lease, delay: timedelta) -> bool: ...
+
+    async def finish_job(
+        self, lease: Lease, decision: Decision, error_class: str | None
+    ) -> bool: ...
+
+    async def finish_attempt(self, lease: Lease, started: Started, outcome: Outcome) -> int: ...
+
+    async def attempt_finished(self, lease: Lease, started: Started) -> bool: ...
 
 
 class UrlGuard(Protocol):

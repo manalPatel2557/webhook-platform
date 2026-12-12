@@ -1,0 +1,121 @@
+"""One delivery after its claim: the lease, the attempt's outcome, and what RECORD writes (C.5.6).
+
+`decide` turns an outcome into the job's next state. It is pure: the database clock, the
+endpoint's state and the jitter come in as arguments, so tests can pin every one of them.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from webhooks.core.errors import WebhookError
+from webhooks.domain.delivery_state import JobStatus, ensure_transition
+from webhooks.domain.retry_classes import ErrorClass, RetryClass, RetryClassTable
+from webhooks.domain.retry_policy import decide_after_failure, gate_pause, parse_retry_after
+
+LEASE = timedelta(seconds=60)  # renewed every 20 s while the request runs
+DEFER_DELAY = timedelta(seconds=30)  # key provider down (T4)
+ENDPOINT_DISABLED = "endpoint_disabled"  # T8 on a disabled endpoint, T9
+ENDPOINT_GONE = "endpoint_gone"  # T8 on 410
+
+
+class AttemptMissingError(WebhookError):
+    """RECORD found no open attempt for its lease: an invariant broke (C.5.6 RECORD integrity)."""
+
+    code = "attempt_missing"
+
+
+@dataclass(frozen=True)
+class Lease:
+    """A job this worker owns until `lease_until`, proven by `token` on every write."""
+
+    tenant_id: str
+    job_id: str
+    message_id: str
+    endpoint_id: str
+    token: int
+    attempt_count: int  # authorized attempts before this one
+    short_failures: int
+
+
+@dataclass(frozen=True)
+class Started:
+    attempt_number: int
+    started_at: datetime  # database time; RECORD uses it for the gate rule
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """How the request went. `error` is None exactly for a 2xx within the timeout."""
+
+    latency_ms: int | None
+    error: ErrorClass | None = None
+    status_code: int | None = None
+    retry_after: tuple[str, ...] = ()  # every Retry-After header value, as received
+    response_date: str | None = None  # the response's Date header
+    excerpt: str | None = None  # only when the tenant turned capture on (FR-LOG-02)
+
+
+@dataclass(frozen=True)
+class Decision:
+    status: JobStatus
+    retry_class: RetryClass | None
+    short_failures: int
+    delay: timedelta | None  # retrying only: next attempt is this long after now
+    cancel_reason: str | None = None
+    gate_pause: timedelta | None = None  # a 429 closes the endpoint's gate this long
+    gone: bool = False  # a 410 disables the endpoint (FR-DEL-11)
+
+
+def decide(
+    outcome: Outcome,
+    *,
+    attempt_count: int,
+    short_failures: int,
+    endpoint_enabled: bool,
+    table: RetryClassTable,
+    now: datetime,
+    jitter: Callable[[], float],
+) -> Decision:
+    """`attempt_count` includes this attempt; `now` is the database clock (C.5.6)."""
+    if outcome.error is None:
+        decision = Decision(JobStatus.SUCCEEDED, None, 0, None)
+    else:
+        retry_class = table.classify(outcome.error, outcome.status_code)
+        retry_after = (
+            parse_retry_after(
+                outcome.retry_after,
+                status_code=outcome.status_code,
+                response_date=outcome.response_date,
+                now=now,
+            )
+            if outcome.status_code is not None
+            else None
+        )
+        after = decide_after_failure(
+            retry_class=retry_class,
+            attempt_count=attempt_count,
+            short_failures=short_failures,
+            retry_after=retry_after,
+            jitter=jitter,
+        )
+        pause = gate_pause(retry_after) if outcome.status_code == 429 else None
+        if not endpoint_enabled:  # disabled meanwhile: any failure ends the job (T8)
+            decision = Decision(
+                JobStatus.CANCELLED, retry_class, after.short_failures, None, ENDPOINT_DISABLED
+            )
+        elif retry_class is RetryClass.DISABLE:
+            decision = Decision(
+                JobStatus.CANCELLED,
+                retry_class,
+                after.short_failures,
+                None,
+                ENDPOINT_GONE,
+                gone=True,
+            )
+        else:
+            decision = Decision(
+                after.status, retry_class, after.short_failures, after.delay, None, pause
+            )
+    ensure_transition(JobStatus.IN_FLIGHT, decision.status)
+    return decision

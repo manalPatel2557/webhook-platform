@@ -1,7 +1,7 @@
 """Endpoints and their filters (FR-END-01 to 03, 09). Deleted rows stay for history."""
 
 import builtins
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -180,6 +180,44 @@ class SqlEndpointRepository:
     async def list_enabled(self, application_id: str) -> builtins.list[Endpoint]:
         result = await self._conn.execute(_ENABLED, {"app": application_id})
         return [_endpoint(row) for row in result]
+
+    async def lock_for_record(self, endpoint_id: str) -> tuple[bool, datetime]:
+        """RECORD 1: lock the endpoint first (DB-15); its enabled flag and the database time."""
+        await self._conn.execute(text("SET LOCAL lock_timeout = '5s'"))  # then 55P03, retried
+        row = (
+            await self._conn.execute(
+                text(
+                    "SELECT enabled, now() AS now FROM endpoints WHERE id = :id FOR NO KEY UPDATE"
+                ),
+                {"id": endpoint_id},
+            )
+        ).one()
+        return row.enabled, row.now
+
+    async def record_success(self, endpoint_id: str, started_at: datetime) -> None:
+        """RECORD 4a: only the probe, started at or after the pause, opens the gate (DB-05)."""
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET last_success_at = now(), updated_at = now(),"
+                " gate_closed_at = CASE WHEN gate_not_before <= :started THEN NULL"
+                "   ELSE gate_closed_at END,"
+                " gate_not_before = CASE WHEN gate_not_before <= :started THEN NULL"
+                "   ELSE gate_not_before END"
+                " WHERE id = :id"
+            ),
+            {"id": endpoint_id, "started": started_at},
+        )
+
+    async def close_gate(self, endpoint_id: str, pause: timedelta) -> None:
+        """RECORD 4b: a 429 pauses the endpoint; a later pause extends, never shortens it."""
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET gate_closed_at = COALESCE(gate_closed_at, now()),"
+                " gate_not_before = GREATEST(COALESCE(gate_not_before, now()), now() + :pause),"
+                " updated_at = now() WHERE id = :id"
+            ),
+            {"id": endpoint_id, "pause": pause},
+        )
 
     async def disable_all(self, application_id: str, reason: str) -> builtins.list[str]:
         result = await self._conn.execute(

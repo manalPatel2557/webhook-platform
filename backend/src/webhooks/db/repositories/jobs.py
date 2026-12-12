@@ -1,14 +1,109 @@
-"""Delivery jobs, the API side (FR-END-09). Claiming and recording are the worker's (M4)."""
+"""Delivery jobs: the API's cancel (FR-END-09) and the worker's queue (design C.5.6).
+
+LOCK ORDER (DB-15): a transaction that locks rows in more than one table takes them as
+endpoints, then delivery_jobs, then delivery_attempts. Row locks are FOR NO KEY UPDATE, so
+the KEY SHARE locks of foreign-key checks never wait on them. Every time is the database's
+`now()`, so worker clocks never matter. Only `lease` sets status = 'in_flight' (a test checks).
+"""
+
+import builtins
+from datetime import timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from webhooks.core.ids import new_id
+from webhooks.domain.delivery import LEASE, Decision, Lease, Outcome, Started
+from webhooks.domain.delivery_state import TERMINAL_STATUSES
+
+# CLAIM 1: lock the endpoints this claim may touch, least recently claimed first; skip any
+# another worker holds. `claimable` is false for endpoints that only have leases to settle.
+_LOCK_ENDPOINTS = text(
+    "SELECT e.id, (e.enabled"
+    " AND (e.gate_not_before IS NULL OR e.gate_not_before <= now())"
+    " AND (e.breaker_open_until IS NULL OR e.breaker_open_until <= now())) AS claimable"
+    " FROM endpoints e WHERE e.tenant_id = current_setting('app.tenant_id')"
+    " AND ((e.enabled"
+    "   AND (e.gate_not_before IS NULL OR e.gate_not_before <= now())"
+    "   AND (e.breaker_open_until IS NULL OR e.breaker_open_until <= now())"
+    "   AND EXISTS (SELECT 1 FROM delivery_jobs d"
+    "     WHERE d.tenant_id = e.tenant_id AND d.endpoint_id = e.id"
+    "     AND ((d.status IN ('pending', 'retrying') AND d.next_attempt_at <= now())"
+    "       OR (d.status = 'in_flight' AND d.lease_until < now() AND d.attempt_count < 10))))"
+    "   OR EXISTS (SELECT 1 FROM delivery_jobs d"
+    "     WHERE d.tenant_id = e.tenant_id AND d.endpoint_id = e.id"
+    "     AND d.status = 'in_flight' AND d.lease_until < now()"
+    "     AND (d.attempt_count >= 10 OR NOT e.enabled)))"
+    " ORDER BY e.last_claimed_at NULLS FIRST, e.id LIMIT :max_endpoints"
+    " FOR NO KEY UPDATE OF e SKIP LOCKED"
+)
+
+# CLAIM 2: expired leases that may not be sent again end here: dead after the 10th attempt,
+# cancelled on a disabled endpoint. Their open attempt closes as lease_expired.
+_SETTLE = text(
+    "WITH settled AS ("
+    " UPDATE delivery_jobs j"
+    " SET status = CASE WHEN e.enabled THEN 'dead' ELSE 'cancelled' END,"
+    " cancel_reason = CASE WHEN e.enabled THEN NULL ELSE 'endpoint_disabled' END,"
+    " last_error_class = 'lease_expired', lease_owner = NULL, lease_until = NULL,"
+    " fencing_token = j.fencing_token + 1, finished_at = now(), updated_at = now()"
+    " FROM endpoints e"
+    " WHERE e.tenant_id = current_setting('app.tenant_id') AND e.id = ANY(CAST(:locked AS text[]))"
+    " AND j.tenant_id = e.tenant_id AND j.endpoint_id = e.id"
+    " AND j.status = 'in_flight' AND j.lease_until < now()"
+    " AND (j.attempt_count >= 10 OR NOT e.enabled)"
+    " RETURNING j.tenant_id, j.id, j.fencing_token - 1 AS old_token)"
+    " UPDATE delivery_attempts a SET finished_at = now(), error_class = 'lease_expired'"
+    " FROM settled s WHERE a.tenant_id = s.tenant_id AND a.job_id = s.id"
+    " AND a.fencing_token = s.old_token AND a.finished_at IS NULL"
+)
+
+# CLAIM 3: lease up to the free slots of each claimable endpoint (1 while its gate is
+# closed), close the attempts of taken-over leases, and move every locked endpoint to the
+# back of the rotation (DB-13).
+_LEASE = text(
+    "WITH budget AS ("
+    " SELECT e.tenant_id, e.id AS endpoint_id,"
+    " LEAST(:per_endpoint_cap,"
+    "   CASE WHEN e.gate_closed_at IS NOT NULL THEN 1 ELSE e.max_in_flight END"
+    "   - (SELECT count(*) FROM delivery_jobs l"
+    "      WHERE l.tenant_id = e.tenant_id AND l.endpoint_id = e.id"
+    "      AND l.status = 'in_flight' AND l.lease_until >= now())) AS slots"
+    " FROM endpoints e WHERE e.tenant_id = current_setting('app.tenant_id')"
+    " AND e.id = ANY(CAST(:claimable AS text[]))),"
+    " picked AS ("
+    " SELECT p.tenant_id, p.id, p.fencing_token AS old_token FROM budget b"
+    " CROSS JOIN LATERAL ("
+    "   SELECT j.tenant_id, j.id, j.fencing_token FROM delivery_jobs j"
+    "   WHERE j.tenant_id = b.tenant_id AND j.endpoint_id = b.endpoint_id"
+    "   AND ((j.status IN ('pending', 'retrying') AND j.next_attempt_at <= now())"
+    "     OR (j.status = 'in_flight' AND j.lease_until < now() AND j.attempt_count < 10))"
+    "   ORDER BY j.next_attempt_at, j.id LIMIT GREATEST(b.slots, 0)"
+    "   FOR NO KEY UPDATE SKIP LOCKED) p),"
+    " leased AS ("
+    " UPDATE delivery_jobs j SET status = 'in_flight', lease_owner = :worker,"
+    " lease_until = now() + :lease, fencing_token = j.fencing_token + 1, updated_at = now()"
+    " FROM picked p WHERE j.tenant_id = p.tenant_id AND j.id = p.id"
+    " RETURNING j.id, j.message_id, j.endpoint_id, j.fencing_token, j.attempt_count,"
+    " j.short_failures, p.old_token),"
+    " closed AS ("
+    " UPDATE delivery_attempts a SET finished_at = now(), error_class = 'lease_expired'"
+    " FROM leased l WHERE a.tenant_id = current_setting('app.tenant_id') AND a.job_id = l.id"
+    " AND a.fencing_token = l.old_token AND a.finished_at IS NULL),"
+    " touched AS ("
+    " UPDATE endpoints e SET last_claimed_at = now()"
+    " WHERE e.tenant_id = current_setting('app.tenant_id')"
+    " AND e.id = ANY(CAST(:locked AS text[])))"
+    " SELECT id, message_id, endpoint_id, fencing_token, attempt_count, short_failures"
+    " FROM leased"
+)
 
 
 class SqlJobRepository:
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def cancel_waiting(self, endpoint_ids: list[str], reason: str) -> int:
+    async def cancel_waiting(self, endpoint_ids: builtins.list[str], reason: str) -> int:
         result = await self._conn.execute(
             text(
                 "UPDATE delivery_jobs SET status = 'cancelled', cancel_reason = :reason,"
@@ -19,3 +114,154 @@ class SqlJobRepository:
             {"ids": endpoint_ids, "reason": reason},
         )
         return result.rowcount
+
+    async def due_tenants(self, limit: int) -> builtins.list[str]:
+        """Tenants with work to send or settle, most overdue first (DB-04)."""
+        result = await self._conn.execute(
+            text("SELECT tenant_id FROM lookup.due_tenants(:limit)"), {"limit": limit}
+        )
+        return list(result.scalars())
+
+    async def claim(
+        self, tenant_id: str, worker_id: str, max_endpoints: int, per_endpoint_cap: int
+    ) -> builtins.list[Lease]:
+        """The three CLAIM statements; the caller's transaction makes them one claim."""
+        rows = (await self._conn.execute(_LOCK_ENDPOINTS, {"max_endpoints": max_endpoints})).all()
+        locked = [r.id for r in rows]
+        if not locked:
+            return []
+        await self._conn.execute(_SETTLE, {"locked": locked})
+        leased = await self._conn.execute(
+            _LEASE,
+            {
+                "locked": locked,
+                "claimable": [r.id for r in rows if r.claimable],
+                "per_endpoint_cap": per_endpoint_cap,
+                "worker": worker_id,
+                "lease": LEASE,
+            },
+        )
+        return [
+            Lease(
+                tenant_id,
+                r.id,
+                r.message_id,
+                r.endpoint_id,
+                r.fencing_token,
+                r.attempt_count,
+                r.short_failures,
+            )
+            for r in leased
+        ]
+
+    async def start_attempt(self, lease: Lease, worker_id: str) -> Started | None:
+        """ATTEMPT START: count the attempt and open its row. None if the lease was lost."""
+        count = await self._conn.scalar(
+            text(
+                "UPDATE delivery_jobs SET attempt_count = attempt_count + 1, updated_at = now()"
+                " WHERE id = :job AND status = 'in_flight' AND fencing_token = :token"
+                " AND attempt_count < 10 RETURNING attempt_count"
+            ),
+            {"job": lease.job_id, "token": lease.token},
+        )
+        if count is None:
+            return None
+        started_at = await self._conn.scalar(
+            text(
+                "INSERT INTO delivery_attempts (tenant_id, id, job_id, attempt_number,"
+                " fencing_token, worker_id, started_at) VALUES"
+                " (current_setting('app.tenant_id'), :id, :job, :number, :token, :worker, now())"
+                " RETURNING started_at"
+            ),
+            {
+                "id": new_id("att"),
+                "job": lease.job_id,
+                "number": count,
+                "token": lease.token,
+                "worker": worker_id,
+            },
+        )
+        return Started(count, started_at)
+
+    async def renew(self, lease: Lease) -> bool:
+        result = await self._conn.execute(
+            text(
+                "UPDATE delivery_jobs SET lease_until = now() + :lease"
+                " WHERE id = :job AND status = 'in_flight' AND fencing_token = :token"
+            ),
+            {"job": lease.job_id, "token": lease.token, "lease": LEASE},
+        )
+        return result.rowcount == 1
+
+    async def defer(self, lease: Lease, delay: timedelta) -> bool:
+        """T4: back to its waiting state with the same attempt count (FR-SEC-06)."""
+        result = await self._conn.execute(
+            text(
+                "UPDATE delivery_jobs SET"
+                " status = CASE WHEN attempt_count = 0 THEN 'pending' ELSE 'retrying' END,"
+                " next_attempt_at = now() + :delay, short_failures = 0,"
+                " lease_owner = NULL, lease_until = NULL, updated_at = now()"
+                " WHERE id = :job AND status = 'in_flight' AND fencing_token = :token"
+            ),
+            {"job": lease.job_id, "token": lease.token, "delay": delay},
+        )
+        return result.rowcount == 1
+
+    async def finish_job(self, lease: Lease, decision: Decision, error_class: str | None) -> bool:
+        """RECORD 2: the fenced job update; False means a newer claim owns the job."""
+        result = await self._conn.execute(
+            text(
+                "UPDATE delivery_jobs SET status = :status, retry_class = :retry_class,"
+                " short_failures = :short_failures,"
+                " next_attempt_at = COALESCE(now() + CAST(:delay AS interval), next_attempt_at),"
+                " lease_owner = NULL, lease_until = NULL, last_error_class = :error_class,"
+                " cancel_reason = :cancel_reason,"
+                " finished_at = CASE WHEN :terminal THEN now() END, updated_at = now()"
+                " WHERE id = :job AND status = 'in_flight' AND fencing_token = :token"
+            ),
+            {
+                "job": lease.job_id,
+                "token": lease.token,
+                "status": decision.status.value,
+                "retry_class": decision.retry_class.value if decision.retry_class else None,
+                "short_failures": decision.short_failures,
+                "delay": decision.delay,
+                "error_class": error_class,
+                "cancel_reason": decision.cancel_reason,
+                "terminal": decision.status in TERMINAL_STATUSES,
+            },
+        )
+        return result.rowcount == 1
+
+    async def finish_attempt(self, lease: Lease, started: Started, outcome: Outcome) -> int:
+        """RECORD 3: close this worker's attempt; the caller requires exactly one row."""
+        result = await self._conn.execute(
+            text(
+                "UPDATE delivery_attempts SET finished_at = now(), status_code = :status_code,"
+                " latency_ms = :latency_ms, error_class = :error_class,"
+                " response_excerpt = :excerpt"
+                " WHERE job_id = :job AND fencing_token = :token AND finished_at IS NULL"
+                " AND started_at = :started_at"  # prunes to one partition (DB-08)
+            ),
+            {
+                "job": lease.job_id,
+                "token": lease.token,
+                "started_at": started.started_at,
+                "status_code": outcome.status_code,
+                "latency_ms": outcome.latency_ms,
+                "error_class": outcome.error.value if outcome.error else None,
+                "excerpt": outcome.excerpt,
+            },
+        )
+        return result.rowcount
+
+    async def attempt_finished(self, lease: Lease, started: Started) -> bool:
+        """After a retried RECORD finds the job gone: did the earlier try commit?"""
+        finished = await self._conn.scalar(
+            text(
+                "SELECT finished_at IS NOT NULL FROM delivery_attempts"
+                " WHERE job_id = :job AND fencing_token = :token AND started_at = :started_at"
+            ),
+            {"job": lease.job_id, "token": lease.token, "started_at": started.started_at},
+        )
+        return bool(finished)

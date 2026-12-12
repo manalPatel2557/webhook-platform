@@ -1,4 +1,4 @@
-"""Routes 19-25: endpoints (FR-END-01 to 03). C.8.7 adds `signing` with the secrets (block 7)."""
+"""Routes 19-26: endpoints (FR-END-01 to 03) and their signing secrets (FR-SEC-01)."""
 
 from typing import Annotated
 
@@ -46,6 +46,12 @@ class EndpointPatch(Request):
     _filters = field_validator("filters")(_unique)
 
 
+class SigningOut(BaseModel):
+    version: int
+    scheme: str
+    valid_until: Timestamp | None
+
+
 class EndpointOut(BaseModel):
     id: str
     application_id: str
@@ -59,8 +65,20 @@ class EndpointOut(BaseModel):
     throttled_until: Timestamp | None
     created_at: Timestamp
     updated_at: Timestamp
+    signing: list[SigningOut]  # versions only; route 26 reveals the secrets
 
 
 class EndpointPage(BaseModel):
     data: list[EndpointOut]
     next_cursor: str | None
+
+
+class SecretOut(BaseModel):
+    version: int
+    scheme: str
+    secret: str  # whsec_ + standard Base64 of the 32 bytes
+    valid_until: Timestamp | None
+
+
+class SecretReveal(BaseModel):
+    data: list[SecretOut]

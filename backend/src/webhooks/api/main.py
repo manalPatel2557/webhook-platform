@@ -1,8 +1,8 @@
 """API process entry point and composition root (design C.1, C.3).
 
-The adapters (database, password hasher) are built at startup and passed to the services;
-routes reach the services through `app.state`. Building them in the lifespan, not at import,
-lets `app.openapi()` run without a database.
+The adapters (database, password hasher, URL guard, key provider) are built at startup and
+passed to the services; routes reach the services through `app.state`. Building them in the
+lifespan, not at import, lets `app.openapi()` run without a database.
 """
 
 import os
@@ -17,6 +17,8 @@ from webhooks.api.pagination import Cursors
 from webhooks.api.routes.v1 import api_keys, applications, auth, endpoints, event_types, tenant
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
+from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.key_provider.local import LocalKeyProvider
 from webhooks.security.passwords import Argon2PasswordHasher
 from webhooks.security.ssrf import Resolver, SsrfGuard, system_resolver
 from webhooks.services.api_keys import ApiKeyService
@@ -46,7 +48,9 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         app.state.event_types = EventTypeService(uow, now)
         dev_mode = os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"  # FR-END-10
         guard = SsrfGuard(allow_http=dev_mode, resolve=resolve)
-        app.state.endpoints = EndpointService(uow, guard, now)
+        # fails closed: no key file, no start (NFR-SEC-06)
+        cipher = EnvelopeCipher(LocalKeyProvider.from_file(os.environ["WEBHOOK_MASTER_KEY_FILE"]))
+        app.state.endpoints = EndpointService(uow, guard, cipher, now)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()

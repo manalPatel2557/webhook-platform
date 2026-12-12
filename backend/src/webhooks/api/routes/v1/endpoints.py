@@ -1,22 +1,32 @@
-"""Routes 19-25 (design C.8.6): an application's endpoints."""
+"""Routes 19-26 (design C.8.6): an application's endpoints and their signing secrets."""
 
 from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from webhooks.api.dependencies import authorize, cursors
+from webhooks.api.dependencies import authorize, cursors, request_id
 from webhooks.api.pagination import Cursor, Cursors, Limit
-from webhooks.api.schemas.endpoints import EndpointCreate, EndpointOut, EndpointPage, EndpointPatch
+from webhooks.api.schemas.endpoints import (
+    EndpointCreate,
+    EndpointOut,
+    EndpointPage,
+    EndpointPatch,
+    SecretOut,
+    SecretReveal,
+)
 from webhooks.domain.accounts import Principal
 from webhooks.domain.endpoints import Endpoint
+from webhooks.domain.secrets import format_secret
 from webhooks.services.endpoints import EndpointService
 
 router = APIRouter(prefix="/v1/apps/{app}/endpoints", tags=["endpoints"])
 
 Reader = Annotated[Principal, Depends(authorize("endpoints:read"))]
 Writer = Annotated[Principal, Depends(authorize("endpoints:write"))]
+Revealer = Annotated[Principal, Depends(authorize("secrets:reveal"))]
 Pages = Annotated[Cursors, Depends(cursors)]
+RequestId = Annotated[str | None, Depends(request_id)]
 
 
 def _service(request: Request) -> EndpointService:
@@ -86,3 +96,22 @@ async def enable_endpoint(app: str, endpoint_id: str, who: Writer, service: Serv
 @router.delete("/{endpoint_id}", status_code=204)
 async def delete_endpoint(app: str, endpoint_id: str, who: Writer, service: Service) -> None:
     await service.delete(who.tenant_id, app, endpoint_id)
+
+
+@router.get("/{endpoint_id}/secret")
+async def reveal_secret(
+    app: str, endpoint_id: str, who: Revealer, service: Service, rid: RequestId
+) -> SecretReveal:
+    """Each active secret version. Every call is written to the audit log (FR-SEC-03)."""
+    revealed = await service.reveal(who, app, endpoint_id, rid)
+    return SecretReveal(
+        data=[
+            SecretOut(
+                version=v.version,
+                scheme=v.scheme,
+                secret=format_secret(secret),
+                valid_until=v.valid_until,
+            )
+            for v, secret in revealed
+        ]
+    )

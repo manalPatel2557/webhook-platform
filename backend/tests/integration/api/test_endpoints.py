@@ -1,6 +1,7 @@
-"""Routes 19-25 end to end (FR-END-01 to 03, 09, 10, FR-SEC-01 deferred to block 7, T9)."""
+"""Routes 19-26 end to end (FR-END-01 to 03, 09, 10, FR-SEC-01, 03, NFR-SEC-04, T9, T14)."""
 
 import asyncio
+import base64
 from typing import Any
 
 import asyncpg
@@ -61,6 +62,7 @@ def test_create_and_read(client: TestClient, owner: Headers, app_id: str) -> Non
         ["*", "invoice.paid"],  # duplicates dropped, sorted
         True,
     )
+    assert endpoint["signing"] == [{"version": 1, "scheme": "v1", "valid_until": None}]
     by_external_id = client.get(f"/v1/apps/cust_1/endpoints/{endpoint['id']}", headers=owner)
     assert by_external_id.json() == endpoint
     page = client.get(f"/v1/apps/{app_id}/endpoints", headers=owner).json()
@@ -265,3 +267,79 @@ def test_a_cursor_is_bound_to_its_application(
         f"/v1/apps/{other_app}/endpoints", params={"cursor": cursor}, headers=owner
     )
     assert response.json()["error"]["code"] == "cursor_mismatch"
+
+
+def _reveal(client: TestClient, headers: Headers, app: str, endpoint: str) -> Any:
+    return client.get(f"/v1/apps/{app}/endpoints/{endpoint}/secret", headers=headers)
+
+
+def test_secret_is_revealed_sealed_and_audited(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    endpoint = _create(client, owner, app_id).json()
+    response = _reveal(client, owner, app_id, endpoint["id"])
+    assert response.status_code == 200, response.text
+    [version] = response.json()["data"]
+    assert (version["version"], version["scheme"], version["valid_until"]) == (1, "v1", None)
+    assert version["secret"].startswith("whsec_")
+    raw = base64.b64decode(version["secret"].removeprefix("whsec_"), validate=True)
+    assert len(raw) == 32
+    assert _reveal(client, owner, app_id, endpoint["id"]).json()["data"] == [version]  # stable
+
+    [row] = _sql(
+        "SELECT ciphertext, nonce, wrapped_data_key, data_key_id FROM endpoint_secrets"
+        " WHERE endpoint_id = $1",
+        endpoint["id"],
+    )
+    assert raw not in row["ciphertext"] + row["wrapped_data_key"]  # T14
+    assert len(row["nonce"]) == 12
+    assert row["data_key_id"].startswith("local:")
+
+    audit = _sql(
+        "SELECT actor_type, target_type FROM audit_events"
+        " WHERE action = 'secret.revealed' AND target_id = $1",
+        endpoint["id"],
+    )
+    assert [tuple(a) for a in audit] == [("user", "endpoint")] * 2
+
+
+def test_reveal_needs_its_scope_and_the_right_tenant(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    endpoint = _create(client, owner, app_id).json()["id"]
+    reader = bearer(
+        client.post(
+            "/v1/api-keys", json={"name": "r", "scopes": ["endpoints:write"]}, headers=owner
+        ).json()["key"]
+    )
+    assert _reveal(client, reader, app_id, endpoint).status_code == 403
+    revealer = bearer(
+        client.post(
+            "/v1/api-keys", json={"name": "s", "scopes": ["secrets:reveal"]}, headers=owner
+        ).json()["key"]
+    )
+    assert _reveal(client, revealer, app_id, endpoint).status_code == 200
+    assert [
+        tuple(a)
+        for a in _sql(
+            "SELECT actor_type FROM audit_events WHERE action = 'secret.revealed'"
+            " AND target_id = $1",
+            endpoint,
+        )
+    ] == [("api_key",)]
+
+    stranger_body = register(client, new_email()).json()
+    stranger = bearer(stranger_body["session_token"], stranger_body["tenant"]["id"])
+    assert _reveal(client, stranger, app_id, endpoint).status_code == 404
+    client.delete(f"/v1/apps/{app_id}/endpoints/{endpoint}", headers=owner)
+    assert _reveal(client, owner, app_id, endpoint).status_code == 404
+
+
+def test_each_endpoint_gets_its_own_secret(client: TestClient, owner: Headers, app_id: str) -> None:
+    secrets = {
+        _reveal(client, owner, app_id, _create(client, owner, app_id).json()["id"]).json()["data"][
+            0
+        ]["secret"]
+        for _ in range(2)
+    }
+    assert len(secrets) == 2

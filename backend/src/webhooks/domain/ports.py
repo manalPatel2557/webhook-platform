@@ -16,6 +16,7 @@ from webhooks.domain.applications import Application
 from webhooks.domain.audit import AuditEvent
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
+from webhooks.domain.secrets import SealedSecret, SecretVersion
 
 
 class TenantRepository(Protocol):
@@ -171,6 +172,14 @@ class EndpointRepository(Protocol):
         ...
 
 
+class SecretRepository(Protocol):
+    async def add_version(self, endpoint_id: str, secret: SecretVersion) -> None: ...
+
+    async def active_versions(self, endpoint_id: str, now: datetime) -> list[SecretVersion]:
+        """Versions valid at `now`, oldest first."""
+        ...
+
+
 class JobRepository(Protocol):
     async def cancel_waiting(self, endpoint_ids: list[str], reason: str) -> int:
         """Pending and retrying jobs become cancelled; in-flight attempts finish (FR-END-09)."""
@@ -218,6 +227,9 @@ class Repositories(Protocol):
     def endpoints(self) -> EndpointRepository: ...
 
     @property
+    def secrets(self) -> SecretRepository: ...
+
+    @property
     def jobs(self) -> JobRepository: ...
 
 
@@ -239,6 +251,14 @@ class PasswordHasher(Protocol):
     def hash(self, password: str) -> str: ...
 
     def verify(self, password_hash: str, password: str) -> bool: ...
+
+
+class SecretCipher(Protocol):
+    """Envelope encryption of secrets (NFR-SEC-04); `context` is bound as associated data."""
+
+    async def seal(self, plaintext: bytes, context: bytes) -> SealedSecret: ...
+
+    async def open(self, sealed: SealedSecret, context: bytes) -> bytes: ...
 
 
 class KeyProvider(Protocol):

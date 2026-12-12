@@ -1,6 +1,7 @@
 """Endpoints and their filters (FR-END-01 to 03, 09). Deleted rows stay for history."""
 
 import builtins
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -9,22 +10,29 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.domain.endpoints import DELETED, Endpoint
 from webhooks.domain.ports import After
+from webhooks.domain.secrets import SigningVersion
 
 # Fixed queries, chosen in code: SQL is never assembled from pieces (CLAUDE.md)
 _GET = text(
     "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
-    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " ORDER BY f.pattern) AS filters, (SELECT json_agg(json_build_object('version', s.version,"
+    " 'scheme', s.scheme, 'valid_until', s.valid_until) ORDER BY s.version)"
+    " FROM endpoint_secrets s WHERE s.endpoint_id = e.id) AS signing FROM endpoints e"
     " WHERE e.application_id = :app AND e.id = :id AND e.deleted_at IS NULL"
 )
 _FIRST = text(
     "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
-    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " ORDER BY f.pattern) AS filters, (SELECT json_agg(json_build_object('version', s.version,"
+    " 'scheme', s.scheme, 'valid_until', s.valid_until) ORDER BY s.version)"
+    " FROM endpoint_secrets s WHERE s.endpoint_id = e.id) AS signing FROM endpoints e"
     " WHERE e.application_id = :app AND e.deleted_at IS NULL"
     " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
 )
 _AFTER = text(
     "SELECT e.*, ARRAY(SELECT f.pattern FROM endpoint_filters f WHERE f.endpoint_id = e.id"
-    " ORDER BY f.pattern) AS filters FROM endpoints e"
+    " ORDER BY f.pattern) AS filters, (SELECT json_agg(json_build_object('version', s.version,"
+    " 'scheme', s.scheme, 'valid_until', s.valid_until) ORDER BY s.version)"
+    " FROM endpoint_secrets s WHERE s.endpoint_id = e.id) AS signing FROM endpoints e"
     " WHERE e.application_id = :app AND e.deleted_at IS NULL AND (e.created_at, e.id) < (:at, :id)"
     " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit"
 )
@@ -48,6 +56,15 @@ def _endpoint(row: Row[Any]) -> Endpoint:
         throttled_until=row.gate_not_before,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        # shortcut: lists every stored version; V1.0 never sets valid_until (rotation is V1.1)
+        signing=[
+            SigningVersion(
+                s["version"],
+                s["scheme"],
+                datetime.fromisoformat(s["valid_until"]) if s["valid_until"] else None,
+            )
+            for s in row.signing or []
+        ],
     )
 
 

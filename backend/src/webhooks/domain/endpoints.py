@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from webhooks.domain.secrets import SigningVersion
+
 MAX_URL_LENGTH = 2048
 ENDPOINT_QUOTA = 50  # per application, non-deleted endpoints; also bounds fan-out (FR-ING-04)
 
@@ -26,3 +28,4 @@ class Endpoint:
     throttled_until: datetime | None  # the 429 gate (gate_not_before)
     created_at: datetime
     updated_at: datetime
+    signing: list[SigningVersion]  # secret versions, never the secrets (C.8.7)

@@ -1592,6 +1592,81 @@
           }
         }
       }
+    },
+    "/v1/apps/{app}/endpoints/{endpoint_id}/secret": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Reveal Secret",
+        "description": "Each active secret version. Every call is written to the audit log (FR-SEC-03).",
+        "operationId": "reveal_secret_v1_apps__app__endpoints__endpoint_id__secret_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "App"
+            }
+          },
+          {
+            "name": "endpoint_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Endpoint Id"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With a user session: the tenant to act in",
+              "title": "X-Tenant-Id"
+            },
+            "description": "With a user session: the tenant to act in"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretReveal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2029,6 +2104,13 @@
           "updated_at": {
             "type": "string",
             "title": "Updated At"
+          },
+          "signing": {
+            "items": {
+              "$ref": "#/components/schemas/SigningOut"
+            },
+            "type": "array",
+            "title": "Signing"
           }
         },
         "type": "object",
@@ -2044,7 +2126,8 @@
           "last_success_at",
           "throttled_until",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "signing"
         ],
         "title": "EndpointOut"
       },
@@ -2397,6 +2480,87 @@
           "expires_at"
         ],
         "title": "RegisterResponse"
+      },
+      "SecretOut": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "scheme": {
+            "type": "string",
+            "title": "Scheme"
+          },
+          "secret": {
+            "type": "string",
+            "title": "Secret"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "scheme",
+          "secret",
+          "valid_until"
+        ],
+        "title": "SecretOut"
+      },
+      "SecretReveal": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SecretOut"
+            },
+            "type": "array",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "SecretReveal"
+      },
+      "SigningOut": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "scheme": {
+            "type": "string",
+            "title": "Scheme"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "scheme",
+          "valid_until"
+        ],
+        "title": "SigningOut"
       },
       "TenantPatch": {
         "properties": {

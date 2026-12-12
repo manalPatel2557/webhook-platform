@@ -40,6 +40,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 30 | SSRF: URL parsing pitfalls, ambiguous IP literals, public vs private ranges, DNS rebinding | `security/ssrf.py`, `tests/security/test_ssrf_bypasses.py` | ☐ | ☐ | |
 | 31 | Row locks for quotas (`SELECT ... FOR UPDATE`), soft delete, cancelling waiting jobs | `db/repositories/endpoints.py`, `services/endpoints.py` | ☐ | ☐ | |
 | 32 | Python scoping trap: a method named `list` shadows the builtin in later annotations | `domain/ports.py` (`builtins.list`) | ☐ | ☐ | |
+| 33 | Envelope encryption: AES-256-GCM, nonces, associated data, key wrapping (RFC 3394), master-key backup | `security/encryption.py`, `security/key_provider/local.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -84,7 +85,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/api/routes/v1/event_types.py`, `api/schemas/event_types.py` | Routes 15–18 | 21, 28, 29 | ☐ | ☐ |
 | `backend/src/webhooks/security/ssrf.py` | Endpoint URL checks (FR-END-02, FR-END-10) | 30 | ☐ | ☐ |
 | `backend/src/webhooks/domain/endpoints.py`, `services/endpoints.py`, `db/repositories/{endpoints,jobs}.py` | Endpoints, filters, quota, disable and delete with job cancelling | 17, 31 | ☐ | ☐ |
-| `backend/src/webhooks/api/routes/v1/endpoints.py`, `api/schemas/endpoints.py` | Routes 19–25 | 21, 28, 29 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/endpoints.py`, `api/schemas/endpoints.py` | Routes 19–26; route 26 reveals secrets, audited | 21, 28, 29 | ☐ | ☐ |
+| `backend/src/webhooks/domain/secrets.py` | Sealed secret records, `whsec_` format, associated data (FR-SEC-01, NFR-SEC-04) | 2, 14, 33 | ☐ | ☐ |
+| `backend/src/webhooks/security/encryption.py` | `EnvelopeCipher`: fresh data key and nonce per secret, behind the `SecretCipher` port | 33 | ☐ | ☐ |
+| `backend/src/webhooks/security/key_provider/local.py` | Master key from a file; wraps and unwraps data keys (FR-SEC-06) | 33 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/secrets.py` | SQL for `endpoint_secrets` | 17, 33 | ☐ | ☐ |
+| `backend/tests/unit/security/test_encryption.py` | Round trip, tampering, wrong context, wrong master key | 6, 33 | ☐ | ☐ |
 | `backend/tests/security/test_ssrf_bypasses.py` | SSRF bypass suite (NFR-SEC-01) | 30 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -101,6 +107,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - Repository ports are added with the service that first calls them (M3–M5), not up front: confirm in the SDLC record.
 
 - DB-16 gives the worker DELETE without SELECT on some tables, but `DELETE … WHERE col = …` also needs SELECT on `col`: settle when the maintenance queries are written (M6).
+
+- The design's port table (C.3) has only `KeyProvider`, but services may not import `cryptography`, so block 7 added a `SecretCipher` port that `security/encryption.py` implements. Add it to C.3 in the SDLC record.
+
+- Route 26's response shape isn't spelled out in C.8.7. It returns `{"data": [{"version", "scheme", "secret", "valid_until"}]}`. Confirm or record it.
 
 - C.8.3 has no code for 405; the API answers `method_not_allowed`. Add it to the error table in the SDLC record.
 

@@ -1,4 +1,4 @@
-# Local stack (design C.7.3): postgres, migrate, api and partitions. The worker comes in M5,
+# Local stack (design C.7.3): postgres, migrate, api, worker and partitions;
 # caddy, cloudflared and backups in M7. Start with: docker compose up -d --build
 # The api listens on http://127.0.0.1:8000.
 # shortcut: database URLs are built from the passwords, so passwords must be URL-safe
@@ -50,6 +50,22 @@ services:
       - "127.0.0.1:8000:8000"   # caddy and the tunnel front it in M7
     read_only: true
     restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:  # delivers webhooks (M5); scale with: docker compose up -d --scale worker=4
+    build: ./backend
+    command: ["python", "-m", "webhooks.worker.main"]
+    environment:
+      WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker:${WEBHOOK_WORKER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+      WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
+      WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
+    secrets:
+      - master_key
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 30s  # NFR-REL-04: sends in flight get 25 s after SIGTERM
     depends_on:
       migrate:
         condition: service_completed_successfully

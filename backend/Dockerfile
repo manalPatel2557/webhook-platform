@@ -1,4 +1,4 @@
-# One image for the api, migrate and partitions services (design C.7.3).
+# One image for the api, worker, migrate and partitions services (design C.7.3).
 # Multi-stage: the build stage installs the package; the runtime stage holds only what runs.
 FROM python:3.12-slim AS build
 WORKDIR /build
@@ -13,6 +13,7 @@ COPY --from=build /install /usr/local
 WORKDIR /app
 COPY alembic.ini ./
 COPY migrations ./migrations
+COPY config ./config
 USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn", "webhooks.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]

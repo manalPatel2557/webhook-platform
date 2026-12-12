@@ -47,6 +47,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 37 | Reading a raw request body: `parse_float=Decimal`, NaN and lone surrogates, size limits, documenting a hand-parsed body in OpenAPI | `api/routes/v1/messages.py` | ☐ | ☐ | |
 | 38 | Work queues in PostgreSQL: `FOR NO KEY UPDATE SKIP LOCKED`, leases, fencing tokens, lock order, data-modifying CTEs, retrying deadlocks | `db/repositories/jobs.py`, `services/delivery.py` | ☐ | ☐ | |
 | 39 | Outbound HTTP safely: pinning a checked IP, TLS SNI and certificate names, httpx streams and timeouts | `security/http_transport.py` | ☐ | ☐ | |
+| 40 | asyncio task management: create_task, wait with FIRST_COMPLETED and timeouts, cancellation, signal handlers | `worker/dispatcher.py`, `worker/main.py` | ☐ | ☐ | |
+| 41 | How PostgreSQL may evaluate WHERE conditions in any order; CASE to force an order | `migrations/versions/0004_fix_partition_date_parse.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -110,6 +112,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/services/delivery.py` | One transaction per step; RECORD retries | 25, 38 | ☐ | ☐ |
 | `backend/src/webhooks/security/http_transport.py` | The pinned-IP POST: Host, SNI, no redirects, no proxies, 15 s (FR-END-02) | 39 | ☐ | ☐ |
 | `backend/tests/security/test_http_transport.py` | Local TLS servers prove pinning, SNI and error classes | 39 | ☐ | ☐ |
+| `backend/src/webhooks/worker/dispatcher.py` | Claim loop, in-flight cap, lease renewer, graceful stop (C.7.8) | 40 | ☐ | ☐ |
+| `backend/src/webhooks/worker/main.py` | Worker composition root and signal handling | 40 | ☐ | ☐ |
+| `backend/migrations/versions/0004_fix_partition_date_parse.py` | Partition names checked before parsing a date from them | 41 | ☐ | ☐ |
+| `backend/tests/integration/db/conftest.py` | Shared queue fixtures and fakes | 6 | ☐ | ☐ |
+| `backend/tests/integration/db/test_worker.py` | Worker loop end to end with the chaos receiver | 40 | ☐ | ☐ |
+| `tools/chaos-receiver/receiver.py` | Fake customer server that misbehaves on demand | 40 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -140,6 +148,16 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- The chaos receiver is not a Compose service yet: the SSRF guard rightly refuses its private address, so the worker cannot reach it inside Compose. Using it for the M7 benchmark and chaos tests needs a decision, for example an operator allowlist of private hosts that is off by default. The tests run it in-process with a URL check that answers 127.0.0.1.
+
+- Fair scheduling (FR-DEL-06) is V1.1. Until then the loop makes one claim per due tenant per pass, in due order, so one tenant's backlog takes at most its share of each pass.
+
+- The byte bound on in-flight work (FR-DEL-10, Should) is not built; only the count (100) is.
+
+- On SIGTERM a send still running after 25 s is cancelled and its lease left to expire (at most 60 s), not released at once. NFR-REL-04 says "finishes or releases"; requests time out at 15 s, so this path only runs if the database hangs.
+
+- Migration 0004's fix cannot be proved by a test, because the bug depends on the plan PostgreSQL picks. It showed up when the worker tests ran after the other database tests.
 
 - The transport opens a new HTTP client for every attempt, so no TLS connection is reused. A shared pool keys connections by IP and could reuse one opened for another host name. Revisit with the M7 benchmark.
 

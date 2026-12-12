@@ -17,6 +17,7 @@ from webhooks.api.pagination import Cursors
 from webhooks.api.routes.v1 import (
     api_keys,
     applications,
+    attempts,
     auth,
     endpoints,
     event_types,
@@ -36,6 +37,7 @@ from webhooks.services.auth import AuthService
 from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
 from webhooks.services.ingestion import IngestionService
+from webhooks.services.logs import LogService
 from webhooks.services.tenants import TenantService
 
 
@@ -62,6 +64,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         cipher = EnvelopeCipher(LocalKeyProvider.from_file(os.environ["WEBHOOK_MASTER_KEY_FILE"]))
         app.state.endpoints = EndpointService(uow, guard, cipher, now)
         app.state.ingestion = IngestionService(uow, now)
+        app.state.logs = LogService(uow)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         await engine.dispose()
@@ -83,6 +86,7 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
     app.include_router(event_types.router)
     app.include_router(endpoints.router)
     app.include_router(messages.router)
+    app.include_router(attempts.router)
     return app
 
 

@@ -18,6 +18,13 @@ from webhooks.domain.audit import AuditEvent
 from webhooks.domain.delivery import Decision, Lease, Outcome, Started
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
+from webhooks.domain.logs import (
+    Attempt,
+    AttemptStatus,
+    MessageDetail,
+    MessageFilter,
+    MessageSummary,
+)
 from webhooks.domain.messages import Accepted, IdempotencyRecord
 from webhooks.domain.secrets import SealedSecret, SecretVersion
 
@@ -247,6 +254,27 @@ class JobRepository(Protocol):
         ...
 
 
+class LogRepository(Protocol):
+    """Reads for routes 28-31; lists never return bodies (FR-LOG-06)."""
+
+    async def list_messages(
+        self, application_id: str, where: MessageFilter, limit: int, after: After
+    ) -> builtins.list[MessageSummary]: ...
+
+    async def get_message(self, application_id: str, message_id: str) -> MessageDetail | None: ...
+
+    async def list_attempts(
+        self,
+        *,
+        message_id: str | None = None,
+        endpoint_id: str | None = None,
+        status: AttemptStatus | None = None,
+        since: datetime | None = None,
+        limit: int,
+        after: After,
+    ) -> builtins.list[Attempt]: ...
+
+
 class UrlGuard(Protocol):
     async def check(self, url: str) -> list[str]:
         """The checked IP addresses; raises HttpsRequiredError or UrlNotAllowedError
@@ -309,6 +337,9 @@ class Repositories(Protocol):
 
     @property
     def jobs(self) -> JobRepository: ...
+
+    @property
+    def logs(self) -> LogRepository: ...
 
 
 class UnitOfWork(Protocol):

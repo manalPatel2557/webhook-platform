@@ -1,6 +1,6 @@
-"""Route 27: send a message (FR-ING-01, FR-ING-06, C.8.7)."""
+"""Routes 27-31: send a message, and the delivery log (FR-ING-01, FR-LOG-01, 02, 06; C.8.7)."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -18,3 +18,56 @@ class MessageAccepted(BaseModel):
     event_type: str
     created_at: Timestamp
     endpoints_matched: int
+
+
+class MessageOut(BaseModel):
+    """A message in a list: its size, never its body (FR-LOG-06)."""
+
+    id: str
+    event_type: str
+    created_at: Timestamp
+    body_size: int
+    status: Literal["pending", "failed", "succeeded", "no_endpoints"]
+
+
+class MessagePage(BaseModel):
+    data: list[MessageOut]
+    next_cursor: str | None
+
+
+class DeliveryOut(BaseModel):
+    endpoint_id: str
+    job_id: str
+    status: str
+    attempt_count: int
+    next_attempt_at: Timestamp | None
+    last_error_class: str | None
+
+
+class MessageHead(MessageOut):
+    deliveries: list[DeliveryOut]
+
+
+class MessageDetailOut(MessageHead):
+    """Route 29. `body` is the envelope exactly as delivered, so numbers keep every digit."""
+
+    body: dict[str, Any]
+
+
+class AttemptOut(BaseModel):
+    id: str
+    job_id: str
+    endpoint_id: str
+    message_id: str
+    attempt_number: int
+    started_at: Timestamp
+    finished_at: Timestamp | None
+    status_code: int | None
+    latency_ms: int | None
+    error_class: str | None
+    response_excerpt: str | None  # null unless the tenant turned capture on (FR-LOG-02)
+
+
+class AttemptPage(BaseModel):
+    data: list[AttemptOut]
+    next_cursor: str | None

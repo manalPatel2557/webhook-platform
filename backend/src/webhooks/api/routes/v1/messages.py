@@ -1,24 +1,38 @@
-"""Route 27 (design C.8.6): send a message to an application's endpoints."""
+"""Routes 27-29 (design C.8.6): send a message, list messages, show one with its deliveries."""
 
 import json
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import AwareDatetime, ValidationError
 
-from webhooks.api.dependencies import authorize
-from webhooks.api.schemas.messages import MessageAccepted, MessageCreate
+from webhooks.api.dependencies import authorize, cursors
+from webhooks.api.pagination import Cursor, Cursors, Limit
+from webhooks.api.schemas.messages import (
+    DeliveryOut,
+    MessageAccepted,
+    MessageCreate,
+    MessageDetailOut,
+    MessageHead,
+    MessageOut,
+    MessagePage,
+)
 from webhooks.core.errors import BadRequestError, PayloadTooLargeError
 from webhooks.domain.accounts import Principal
+from webhooks.domain.event_types import NAME
+from webhooks.domain.logs import MessageFilter, MessageStatus
 from webhooks.domain.messages import MAX_REQUEST_BYTES
 from webhooks.services.ingestion import IngestionService
+from webhooks.services.logs import LogService
 
 router = APIRouter(prefix="/v1/apps/{app}/messages", tags=["messages"])
 
 Writer = Annotated[Principal, Depends(authorize("messages:write"))]
+Reader = Annotated[Principal, Depends(authorize("messages:read"))]
+Pages = Annotated[Cursors, Depends(cursors)]
 IdempotencyKey = Annotated[
     str | None,
     Header(
@@ -35,6 +49,14 @@ def _service(request: Request) -> IngestionService:
 
 
 Service = Annotated[IngestionService, Depends(_service)]
+
+
+def _logs(request: Request) -> LogService:
+    service: LogService = request.app.state.logs
+    return service
+
+
+Logs = Annotated[LogService, Depends(_logs)]
 
 
 def _no_constants(name: str) -> NoReturn:
@@ -78,3 +100,40 @@ async def send_message(
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return MessageAccepted.model_validate(asdict(accepted))
+
+
+@router.get("")
+async def list_messages(
+    app: str,
+    who: Reader,
+    logs: Logs,
+    pages: Pages,
+    event_type: Annotated[str | None, Query(max_length=100, pattern=f"^{NAME.pattern}$")] = None,
+    status: MessageStatus | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+) -> MessagePage:
+    """Newest first; sizes, never bodies (FR-LOG-01, FR-LOG-06). `since` is inclusive,
+    `until` exclusive."""
+    where = MessageFilter(event_type, status, since, until)
+    listing = f"messages:{app}:{where}:created_at_desc"  # a cursor works only for these filters
+    found = await logs.messages(who.tenant_id, app, where, limit + 1, pages.decode(cursor, listing))
+    shown, next_cursor = pages.page(found, limit, listing, lambda m: (m.created_at, m.id))
+    return MessagePage(
+        data=[MessageOut.model_validate(asdict(m)) for m in shown], next_cursor=next_cursor
+    )
+
+
+@router.get("/{message_id}", response_model=MessageDetailOut)
+async def get_message(app: str, message_id: str, who: Reader, logs: Logs) -> Response:
+    """The envelope and one delivery row per job, replays included (FR-LOG-01)."""
+    found = await logs.message(who.tenant_id, app, message_id)
+    head = MessageHead(
+        **asdict(found.summary),
+        deliveries=[DeliveryOut.model_validate(asdict(d)) for d in found.deliveries],
+    ).model_dump_json()
+    # the stored bytes go in as they are: parsing them again could change a number (DB-07)
+    content = head[:-1].encode() + b',"body":' + found.body + b"}"
+    return Response(content, media_type="application/json")

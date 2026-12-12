@@ -47,7 +47,9 @@ async def _partitions(owner: asyncpg.Connection, prefix: str) -> list[str]:
 async def test_creates_ahead_is_idempotent_and_drops_after_retention(
     owner: asyncpg.Connection, seed: Seed
 ) -> None:
-    assert await _run(_BASE) == [("created", n) for n in _days(_BASE, 8)]  # today + 7 ahead
+    # partitions other tests made for the real today are past retention here, so they drop
+    first = [c for c in await _run(_BASE) if c[1].startswith("delivery_attempts_2099")]
+    assert first == [("created", n) for n in _days(_BASE, 8)]  # today + 7 ahead
     assert await _run(_BASE) == []  # the second run changes nothing
 
     job, attempt = new_id("job"), new_id("att")

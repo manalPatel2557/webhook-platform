@@ -49,6 +49,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 39 | Outbound HTTP safely: pinning a checked IP, TLS SNI and certificate names, httpx streams and timeouts | `security/http_transport.py` | ☐ | ☐ | |
 | 40 | asyncio task management: create_task, wait with FIRST_COMPLETED and timeouts, cancellation, signal handlers | `worker/dispatcher.py`, `worker/main.py` | ☐ | ☐ | |
 | 41 | How PostgreSQL may evaluate WHERE conditions in any order; CASE to force an order | `migrations/versions/0004_fix_partition_date_parse.py` | ☐ | ☐ | |
+| 42 | Optional SQL filters without building SQL (`CAST(:x AS text) IS NULL OR ...`), `CROSS JOIN LATERAL` with aggregates, returning raw JSON bytes from FastAPI | `db/repositories/logs.py`, `api/routes/v1/messages.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -118,6 +119,11 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/tests/integration/db/conftest.py` | Shared queue fixtures and fakes | 6 | ☐ | ☐ |
 | `backend/tests/integration/db/test_worker.py` | Worker loop end to end with the chaos receiver | 40 | ☐ | ☐ |
 | `tools/chaos-receiver/receiver.py` | Fake customer server that misbehaves on demand | 40 | ☐ | ☐ |
+| `backend/src/webhooks/domain/logs.py` | Message status, deliveries and attempts as the log shows them | 42 | ☐ | ☐ |
+| `backend/src/webhooks/db/repositories/logs.py` | The log queries: optional filters, derived status, keyset pages | 42 | ☐ | ☐ |
+| `backend/src/webhooks/services/logs.py` | Routes 28–31, scoped to one application | 25, 42 | ☐ | ☐ |
+| `backend/src/webhooks/api/routes/v1/attempts.py` | Routes 30–31 | 42 | ☐ | ☐ |
+| `backend/tests/integration/api/test_logs.py` | Log filters, paging, exact bodies, isolation, scopes | 42 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -148,6 +154,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - The design names `db/repositories/messages.py` and `idempotency.py`; M4 keeps the four ingestion statements in one `SqlIngestionRepository` in `messages.py`.
 
 - C.6.1 says a 410 sets `cancel_reason` without naming it; M5 uses `endpoint_gone` for the 410 job itself and `endpoint_disabled` for the others. Record it in the SDLC record.
+
+- Route 31's `status` filter is not defined in C.8.6. M6 reads it as `succeeded` (a recorded attempt with no error) and `failed` (any recorded error); an attempt still running matches neither. Record it in the SDLC record.
+
+- A message's status counts replay jobs too, so a replay that is still waiting makes the message `pending` again. That follows C.8.6's precedence; check it reads well once replay (route 32) exists.
+
+- Route 30 reads the whole message, body included, only to prove it belongs to the application. Fine at 256 KB; add an exists query if the M7 list benchmark shows it.
 
 - The chaos receiver is not a Compose service yet: the SSRF guard rightly refuses its private address, so the worker cannot reach it inside Compose. Using it for the M7 benchmark and chaos tests needs a decision, for example an operator allowlist of private hosts that is off by default. The tests run it in-process with a URL check that answers 127.0.0.1.
 

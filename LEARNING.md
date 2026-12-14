@@ -55,6 +55,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 45 | Deleting in batches (`DELETE ... WHERE key IN (SELECT ... LIMIT n)`); why a DELETE needs SELECT on the columns it filters; deleting children before parents | `db/repositories/maintenance.py` | ☐ | ☐ | |
 | 46 | Liveness versus readiness; `asyncio.start_server` and a minimal HTTP response; `asyncio.timeout` | `worker/health.py`, `services/health.py` | ☐ | ☐ | |
 | 47 | Python `logging` (loggers, handlers, filters, formatters, `dictConfig`); `contextvars` and why each asyncio task sees its own values | `core/logging.py`, `api/middleware.py` | ☐ | ☐ | |
+| 48 | Reading the PostgreSQL catalog (`pg_class`, `pg_attribute`, `pg_policies`, `has_table_privilege`) to check a rule for every table; fail-closed start-up | `tests/integration/db/test_rls_and_lookups.py`, `tests/security/test_fail_closed.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -143,6 +144,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/core/logging.py` | JSON log lines with IDs and redaction | 47 | ☐ | ☐ |
 | `backend/config/logging.json` | Uvicorn's log configuration (dictConfig) | 47 | ☐ | ☐ |
 | `backend/tests/security/test_log_redaction.py` | No secrets in logs; IDs per task | 47 | ☐ | ☐ |
+| `backend/tests/security/test_fail_closed.py` | Missing security config stops the API; dev mode keeps auth (NFR-SEC-06) | 48 | ☐ | ☐ |
 | `backend/tests/integration/db/test_queue.py` | Concurrency, gate, takeover and retry tests (C.5.9, C.6.4) | 6, 38 | ☐ | ☐ |
 | `backend/openapi.json` | The committed API contract; a test fails if it drifts | 21 | ☐ | ☐ |
 | `backend/migrations/versions/0003_partition_maintenance.py` | Owner-only function that creates and drops daily attempt partitions (DB-19) | 20 | ☐ | ☐ |
@@ -215,6 +217,8 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - C.5.9 asks for rotation with 10,000 jobs per endpoint; the test uses 200, because the order, not the volume, is under test. The volume belongs in the M7 benchmark.
 
 - C.8.3 has no code for 405; the API answers `method_not_allowed`. Add it to the error table in the SDLC record.
+
+- "Token reuse" in NFR-SEC-01 means refresh-token reuse (FR-AUTH-03, V1.1). In V1.0 it is covered by a logged-out session and a revoked key being refused on the next request. "Signature replay" is stopped by the receiver (T19); the platform's part is that the ID and timestamp are signed, which `test_signing.py` checks. Portal scope and CSRF are V1.1.
 
 ## Weak spots
 

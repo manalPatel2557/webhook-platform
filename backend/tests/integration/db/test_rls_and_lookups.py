@@ -52,6 +52,39 @@ async def test_every_tenant_table_has_forced_rls(owner: asyncpg.Connection) -> N
     assert sorted(r["relname"] for r in rows) == sorted(_TENANT_TABLES)
 
 
+async def test_any_table_with_tenant_id_has_forced_rls_and_a_policy(
+    owner: asyncpg.Connection,
+) -> None:
+    # found from the catalog, not a list, so a future tenant table cannot skip RLS (NFR-SEC-03)
+    rows = await owner.fetch(
+        "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid"
+        " WHERE a.attname = 'tenant_id' AND NOT a.attisdropped AND NOT c.relispartition"
+        " AND c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')"
+        " AND NOT (c.relrowsecurity AND c.relforcerowsecurity"
+        "  AND EXISTS (SELECT 1 FROM pg_policies p"
+        "   WHERE p.schemaname = 'public' AND p.tablename = c.relname))"
+    )
+    assert [r["relname"] for r in rows] == []
+
+
+async def test_app_roles_cannot_reach_attempt_partitions_directly(
+    owner: asyncpg.Connection,
+) -> None:
+    # parent policies do not apply to a partition queried by name, so roles get no grant on one
+    await owner.fetch("SELECT * FROM maintain_attempt_partitions(current_date, 1, 30)")
+    rows = await owner.fetch(
+        "SELECT c.relname, r.rolname FROM pg_class c CROSS JOIN pg_roles r"
+        " WHERE c.relispartition AND c.relnamespace = 'public'::regnamespace"
+        " AND r.rolname IN ('webhook_app', 'webhook_worker')"
+        " AND has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE')"
+    )
+    assert [(r["relname"], r["rolname"]) for r in rows] == []
+    assert await owner.fetchval(
+        "SELECT count(*) FROM pg_class WHERE relispartition"
+        " AND relnamespace = 'public'::regnamespace"
+    )
+
+
 @pytest.mark.parametrize(
     "query",
     [

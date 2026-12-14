@@ -209,9 +209,14 @@ def test_bad_idempotency_key_and_missing_scope(
 ) -> None:
     assert _send(client, owner, app_id, PAID, key="x" * 256).status_code == 422
     reader = client.post(
-        "/v1/api-keys", json={"name": "r", "scopes": ["applications:read"]}, headers=owner
+        "/v1/api-keys", json={"name": "r", "scopes": ["endpoints:read"]}, headers=owner
     ).json()["key"]
-    assert _send(client, bearer(reader), app_id, PAID).status_code == 403
+    assert _send(client, bearer(reader), app_id, PAID, key="denied").status_code == 403
+    # refused before any write (FR-AUTH-05): no message, no idempotency record
+    tenant_id = owner["X-Tenant-Id"]
+    assert _sql("SELECT count(*) FROM messages WHERE tenant_id = $1", tenant_id)[0][0] == 0
+    records = _sql("SELECT count(*) FROM idempotency_records WHERE tenant_id = $1", tenant_id)
+    assert records[0][0] == 0
     writer = client.post(
         "/v1/api-keys", json={"name": "w", "scopes": ["messages:write"]}, headers=owner
     ).json()["key"]

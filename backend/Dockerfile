@@ -1,12 +1,12 @@
 # One image for the api, worker, migrate and partitions services (design C.7.3).
 # Multi-stage: the build stage installs the package; the runtime stage holds only what runs.
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 WORKDIR /build
 COPY pyproject.toml ./
 COPY src ./src
 RUN pip install --no-cache-dir --prefix=/install .
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 # no .pyc writes and unbuffered logs: the container filesystem is read-only (Compose)
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # base-image OS packages lag Debian security fixes; Trivy fails CI on fixable HIGH/CRITICAL (NFR-SEC-02)

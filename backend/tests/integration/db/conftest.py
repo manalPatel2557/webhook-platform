@@ -1,8 +1,14 @@
 """Shared fixtures and fakes for the queue and worker tests (C.5.9, C.6.4)."""
 
-from collections.abc import AsyncIterator
+import asyncio
+import importlib.util
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import asyncpg
 import pytest
@@ -20,9 +26,11 @@ from webhooks.domain.ports import Transport, UnitOfWork
 from webhooks.domain.retry_classes import ErrorClass, parse_retry_class_table
 from webhooks.domain.secrets import SealedSecret, context
 from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.http_transport import PinnedTransport
 from webhooks.security.key_provider.local import LocalKeyProvider
 from webhooks.security.signing import signature_header
 from webhooks.services.delivery import DeliveryService
+from webhooks.worker.dispatcher import Dispatcher
 
 from ..conftest import _url
 
@@ -174,3 +182,78 @@ async def _signed_endpoint(owner: asyncpg.Connection, shop: Shop) -> str:
         sealed.data_key_id,
     )
     return endpoint
+
+
+# ---------------------------------------------------------------- the loop and the receiver
+
+
+@pytest.fixture(scope="module")
+def chaos() -> Iterator[tuple[ModuleType, int]]:
+    path = BACKEND.parent / "tools" / "chaos-receiver" / "receiver.py"
+    spec = importlib.util.spec_from_file_location("chaos_receiver", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    server = module.serve(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield module, server.server_address[1]
+    server.shutdown()
+
+
+@pytest.fixture
+async def only_our_jobs(owner: asyncpg.Connection) -> None:
+    """The loop serves every tenant with due work, so drop what earlier tests left behind."""
+    await owner.execute("DELETE FROM delivery_attempts")
+    await owner.execute("DELETE FROM delivery_jobs")
+
+
+@pytest.fixture
+def received(chaos: tuple[ModuleType, int]) -> list[dict[str, Any]]:
+    log: list[dict[str, Any]] = chaos[0].Receiver.log
+    log.clear()
+    return log
+
+
+async def _until(check: Callable[[], Awaitable[bool]], seconds: float = 10) -> None:
+    async with asyncio.timeout(seconds):
+        while not await check():
+            await asyncio.sleep(0.05)
+
+
+async def _job_to(owner: asyncpg.Connection, shop: Shop, port: int, path: str) -> str:
+    endpoint = await _signed_endpoint(owner, shop)
+    await owner.execute(
+        "UPDATE endpoints SET url = $2 WHERE id = $1", endpoint, f"http://127.0.0.1:{port}{path}"
+    )
+    job: str = await owner.fetchval("SELECT id FROM delivery_jobs WHERE endpoint_id = $1", endpoint)
+    return job
+
+
+def _dispatcher(uow: SqlUnitOfWork, name: str = "w1", **options: float) -> Dispatcher:
+    service = _worker(uow, name, guard=FakeGuard(address="127.0.0.1"), transport=PinnedTransport())
+    return Dispatcher(service, idle=0.05, **options)
+
+
+@asynccontextmanager
+async def running(dispatcher: Dispatcher) -> AsyncIterator[asyncio.Event]:
+    """Runs the loop; leaving the block sends the SIGTERM equivalent and waits for it."""
+    stop = asyncio.Event()
+    task = asyncio.create_task(dispatcher.run(stop))
+    try:
+        yield stop
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 30)
+
+
+async def _status(owner: asyncpg.Connection, job: str) -> str:
+    return str((await _job(owner, job))["status"])
+
+
+async def _is(owner: asyncpg.Connection, job: str, status: str) -> bool:
+    return await _status(owner, job) == status
+
+
+async def _true(value: bool) -> bool:
+    return value

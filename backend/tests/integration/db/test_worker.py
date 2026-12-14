@@ -5,10 +5,6 @@ The URL check is faked to answer 127.0.0.1, because the real one rightly refuses
 """
 
 import asyncio
-import importlib.util
-import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
 from types import ModuleType
 from typing import Any
 
@@ -17,74 +13,21 @@ import pytest
 
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.domain.secrets import format_secret
-from webhooks.security.http_transport import PinnedTransport
-from webhooks.worker.dispatcher import Dispatcher
 
-from .conftest import BACKEND, SECRET, FakeGuard, Shop, _attempts, _job, _signed_endpoint, _worker
+from .conftest import (
+    SECRET,
+    Shop,
+    _attempts,
+    _dispatcher,
+    _is,
+    _job_to,
+    _status,
+    _true,
+    _until,
+    running,
+)
 
-
-@pytest.fixture(scope="module")
-def chaos() -> Iterator[tuple[ModuleType, int]]:
-    path = BACKEND.parent / "tools" / "chaos-receiver" / "receiver.py"
-    spec = importlib.util.spec_from_file_location("chaos_receiver", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    server = module.serve(0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield module, server.server_address[1]
-    server.shutdown()
-
-
-@pytest.fixture(autouse=True)
-async def only_our_jobs(owner: asyncpg.Connection) -> None:
-    """The loop serves every tenant with due work, so drop what earlier tests left behind."""
-    await owner.execute("DELETE FROM delivery_attempts")
-    await owner.execute("DELETE FROM delivery_jobs")
-
-
-@pytest.fixture
-def received(chaos: tuple[ModuleType, int]) -> list[dict[str, Any]]:
-    log: list[dict[str, Any]] = chaos[0].Receiver.log
-    log.clear()
-    return log
-
-
-async def _until(check: Callable[[], Awaitable[bool]], seconds: float = 10) -> None:
-    async with asyncio.timeout(seconds):
-        while not await check():
-            await asyncio.sleep(0.05)
-
-
-async def _job_to(owner: asyncpg.Connection, shop: Shop, port: int, path: str) -> str:
-    endpoint = await _signed_endpoint(owner, shop)
-    await owner.execute(
-        "UPDATE endpoints SET url = $2 WHERE id = $1", endpoint, f"http://127.0.0.1:{port}{path}"
-    )
-    job: str = await owner.fetchval("SELECT id FROM delivery_jobs WHERE endpoint_id = $1", endpoint)
-    return job
-
-
-def _dispatcher(uow: SqlUnitOfWork, name: str = "w1", **options: float) -> Dispatcher:
-    service = _worker(uow, name, guard=FakeGuard(address="127.0.0.1"), transport=PinnedTransport())
-    return Dispatcher(service, idle=0.05, **options)
-
-
-@asynccontextmanager
-async def running(dispatcher: Dispatcher) -> AsyncIterator[asyncio.Event]:
-    """Runs the loop; leaving the block sends the SIGTERM equivalent and waits for it."""
-    stop = asyncio.Event()
-    task = asyncio.create_task(dispatcher.run(stop))
-    try:
-        yield stop
-    finally:
-        stop.set()
-        await asyncio.wait_for(task, 30)
-
-
-async def _status(owner: asyncpg.Connection, job: str) -> str:
-    return str((await _job(owner, job))["status"])
+pytestmark = pytest.mark.usefixtures("only_our_jobs")
 
 
 async def test_delivers_a_signed_webhook(
@@ -183,11 +126,3 @@ async def test_a_killed_worker_job_is_taken_over_with_the_same_webhook_id(
     assert (first["error_class"], first["worker_id"]) == ("lease_expired", "dying")
     assert (second["status_code"], second["worker_id"]) == (200, "rescuer")
     assert [r["webhook_id"] for r in received] == [shop.message, shop.message]
-
-
-async def _is(owner: asyncpg.Connection, job: str, status: str) -> bool:
-    return await _status(owner, job) == status
-
-
-async def _true(value: bool) -> bool:
-    return value

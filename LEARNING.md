@@ -58,6 +58,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 48 | Reading the PostgreSQL catalog (`pg_class`, `pg_attribute`, `pg_policies`, `has_table_privilege`) to check a rule for every table; fail-closed start-up | `tests/integration/db/test_rls_and_lookups.py`, `tests/security/test_fail_closed.py` | ☐ | ☐ | |
 | 49 | CI security scanners: static analysis (Semgrep custom rules and rule tests, Bandit), dependency and image CVEs (pip-audit, Trivy), secret scanning of git history (gitleaks); why an image needs OS upgrades on top of its base | `.github/workflows/security.yml`, `.semgrep/`, `backend/Dockerfile` | ☐ | ☐ | |
 | 50 | Contract tests across languages: one generator, three independent verifiers (Python, JavaScript, Go) using the official Standard Webhooks libraries; positive and negative cases; pinning a Go module with `go.mod`/`go.sum` | `backend/tests/contract/`, `.github/workflows/contract.yml` | ☐ | ☐ | |
+| 51 | Chaos testing without a chaos tool: killing a worker by cancelling its tasks, simulating a database restart with `pg_terminate_backend`, moving a lease's expiry forward instead of waiting; counting accepted vs delivered IDs to prove no loss | `tests/integration/db/test_reliability.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -124,7 +125,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/worker/dispatcher.py` | Claim loop, in-flight cap, lease renewer, graceful stop (C.7.8) | 40 | ☐ | ☐ |
 | `backend/src/webhooks/worker/main.py` | Worker composition root and signal handling | 40 | ☐ | ☐ |
 | `backend/migrations/versions/0004_fix_partition_date_parse.py` | Partition names checked before parsing a date from them | 41 | ☐ | ☐ |
-| `backend/tests/integration/db/conftest.py` | Shared queue fixtures and fakes | 6 | ☐ | ☐ |
+| `backend/tests/integration/db/conftest.py` | Shared queue fixtures and fakes; the chaos receiver and loop helpers (moved from `test_worker.py`) | 6, 40 | ☐ | ☐ |
 | `backend/tests/integration/db/test_worker.py` | Worker loop end to end with the chaos receiver | 40 | ☐ | ☐ |
 | `tools/chaos-receiver/receiver.py` | Fake customer server that misbehaves on demand | 40 | ☐ | ☐ |
 | `backend/src/webhooks/domain/logs.py` | Message status, deliveries and attempts as the log shows them | 42 | ☐ | ☐ |
@@ -157,6 +158,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `.semgrep/sql-string-formatting.yml` (+ `.py` fixture) | Fails CI on SQL built with f-strings, `%`, `.format` or `+` (C.5.9, T27); the fixture is its test | 49 | ☐ | ☐ |
 | `backend/tests/contract/generate.py` | Signs fixtures with the platform's own signer for the contract verifiers (NFR-COMP-01, FR-DEL-01) | 50 | ☐ | ☐ |
 | `backend/tests/contract/verify.py`, `verify.mjs`, `verify.go` (+ `go.mod`, `go.sum`) | Verify each fixture with the official Python, JavaScript and Go libraries | 50 | ☐ | ☐ |
+| `backend/tests/integration/db/test_reliability.py` | Reliability gates: no loss when workers and connections die, lease bound, shutdown release (NFR-REL-01, 02, 04, 05) | 51 | ☐ | ☐ |
 | `.github/workflows/contract.yml` | NFR-COMP-01 gate: runs the generator and the three verifiers on push and PR | 50 | ☐ | ☐ |
 | `.gitleaksignore` | Fingerprint of the one fake key in a redaction test | 49 | ☐ | ☐ |
 | `.github/dependabot.yml` | Weekly updates for pip, the base image and actions (T29) | 49 | ☐ | ☐ |

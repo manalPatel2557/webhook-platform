@@ -1,0 +1,29 @@
+# V1.0 release checklist (design C.11.2)
+
+The gates that CI does not enforce on every pull request. Each row says what was checked, how,
+and the result of the last check. Rerun it before every release.
+
+Last run: 14 December 2026, on `main` after `99f7f46` plus the M7 block 7 changes.
+
+## Gates checked by hand
+
+| Gate | Check | How | Result |
+| --- | --- | --- | --- |
+| NFR-SEC-04 | Encryption review | Read `security/encryption.py`, `security/key_provider/local.py`, `domain/secrets.py`, `services/endpoints.py`, `services/auth.py`, `services/api_keys.py` against the requirement | **Pass.** AES-256-GCM with a fresh 256-bit data key and random 96-bit nonce per seal; the data key is wrapped (RFC 3394) by the key provider and stored with its key ID; associated data is `tenant/endpoint/version`; session tokens and API key secrets stored as SHA-256 only; passwords as Argon2id. `v2a` keys, portal and refresh tokens are V1.1 |
+| NFR-SEC-05 | ASVS Level 2 mapping | `docs/asvs-mapping.md` | **Pass**, with the V1.1 gaps listed at its end |
+| NFR-MAIN-03 | ADRs | `docs/adr/README.md`: 0001–0014 in SDLC C.10, 0015–0017 from the build | **Pass** |
+| NFR-PERF-05 | Connection pools | `api/main.py` and `worker/main.py` create one SQLAlchemy engine per process at start-up (QueuePool, 5 + 10 overflow); no code opens a connection per request | **Pass** (code review; the benchmark ran through the same pools) |
+| NFR-PERF-06 | Benchmark states its conditions | `docs/benchmarks.md` | **Pass** |
+| NFR-PORT-01 | `docker compose up` from a fresh clone | `git clone` into an empty folder (block 7 files copied in), then the README "Run it" steps unchanged: `.env` from `.env.example`, a new `master.key`, `docker compose up -d --build` | **Pass.** postgres healthy, migrate exited 0, api, caddy, partitions up, worker healthy; `/readyz` and `/healthz` 200 through caddy |
+| NFR-COST-01 | Zero cost | Every image is open source (`python:3.12-slim`, `postgres:16-alpine`, `caddy`, `cloudflare/cloudflared`, `grafana/k6`); the repository is public, so GitHub Actions is free; the tunnel is a free quick tunnel with no account; no paid service is configured | **Pass** |
+| T09, DR-11, DR-14 | Restore test | `sh infra/backup/restore-test.sh` on the fresh-clone stack with one endpoint; the real-keys restore of operator guide §1 is the operator's step on the real deployment | **Pass** (`secrets opened: 1, failed: 0`); real-keys restore not done: no real deployment exists yet |
+| T25 | Port scan | `docker ps` published ports and `Get-NetTCPConnection -State Listen` on the host with the stack up | **Pass.** The stack publishes only `127.0.0.1:8000` (caddy) and `127.0.0.1:5432` (postgres); api, worker and receiver publish nothing. The public path is the outbound tunnel (`--profile tunnel`). Other listeners on the host are Windows system services, outside the platform |
+| T20, FR-ING-05 | Proxy body limit | `curl` a 300,000-byte POST, plain and chunked, to `http://127.0.0.1:8000/v1/apps/x/messages` with the stack up | **Pass.** Both 413 with `{"error":{"code":"payload_too_large",...}}` from caddy; a 270,000-byte body passes to the api |
+| NFR-OBS-01, 03 | Metrics | — | **Not a V1.0 gate** (V1.1 with FR-OPS-04, CR-05) |
+
+## Gates enforced in CI
+
+NFR-SEC-01, 03, 06 (security suite), NFR-SEC-02 and NFR-MAIN-02 (lint and scanners), NFR-MAIN-01
+(coverage), NFR-REL-01, 02, 04, 05 (reliability suite), NFR-COMP-01 (signature contracts),
+NFR-OBS-02 (JSON logs). The same checks run locally with
+`scripts/verify-block.ps1 -Mode release -AllowInstall`.

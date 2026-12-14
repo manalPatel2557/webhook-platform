@@ -291,3 +291,37 @@ async def test_due_tenants_skips_work_behind_a_429_pause(
         seed.endpoint,
     )
     assert seed.tenant not in await due()
+
+
+async def test_due_tenants_looks_past_a_paused_endpoint(
+    owner: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    """CR-11: the per-tenant probe skips the oldest jobs when their endpoint is paused and
+    reports the earliest claimable one instead."""
+    paused = await _add_job(owner, seed.tenant, seed.message, seed.endpoint)
+    await owner.execute(
+        "UPDATE delivery_jobs SET next_attempt_at = now() - interval '1 hour' WHERE id = $1", paused
+    )
+    await owner.execute(
+        "UPDATE endpoints SET gate_not_before = now() + interval '2 minutes' WHERE id = $1",
+        seed.endpoint,
+    )
+    open_endpoint = new_id("ep")
+    await owner.execute(
+        "INSERT INTO endpoints (tenant_id, id, application_id, url)"
+        " VALUES ($1, $2, $3, 'https://hooks.example.com/open')",
+        seed.tenant,
+        open_endpoint,
+        seed.application,
+    )
+    ready = await _add_job(owner, seed.tenant, seed.message, open_endpoint)
+    await owner.execute(
+        "UPDATE delivery_jobs SET next_attempt_at = now() - interval '1 minute' WHERE id = $1",
+        ready,
+    )
+    rows = await worker.fetch("SELECT * FROM lookup.due_tenants(10000)")
+    [due_at] = [r["due_at"] for r in rows if r["tenant_id"] == seed.tenant]
+    expected = await owner.fetchval(
+        "SELECT next_attempt_at FROM delivery_jobs WHERE id = $1", ready
+    )
+    assert due_at == expected

@@ -53,13 +53,14 @@ _DELIVERIES = text(
     " CASE WHEN finished_at IS NULL THEN next_attempt_at END AS next_attempt_at"
     " FROM delivery_jobs WHERE message_id = :id ORDER BY created_at, id"
 )
-_ATTEMPTS = text(
-    "SELECT a.id, a.job_id, j.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
+# One fixed query per list, so even a generic plan keys on the message or the endpoint index
+_ATTEMPT_ROWS = (
+    "SELECT a.id, a.job_id, a.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
     " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt"
     " FROM delivery_attempts a"
     " JOIN delivery_jobs j ON j.tenant_id = a.tenant_id AND j.id = a.job_id"
-    " WHERE (CAST(:message AS text) IS NULL OR j.message_id = :message)"
-    " AND (CAST(:endpoint AS text) IS NULL OR j.endpoint_id = :endpoint)"
+)
+_ATTEMPT_FILTERS = (
     " AND (CAST(:status AS text) IS NULL"
     "  OR (:status = 'succeeded' AND a.finished_at IS NOT NULL AND a.error_class IS NULL)"
     "  OR (:status = 'failed' AND a.error_class IS NOT NULL))"
@@ -67,6 +68,8 @@ _ATTEMPTS = text(
     " AND (CAST(:at AS timestamptz) IS NULL OR (a.started_at, a.id) < (:at, :id))"
     " ORDER BY a.started_at DESC, a.id DESC LIMIT :limit"
 )
+_MESSAGE_ATTEMPTS = text(_ATTEMPT_ROWS + " WHERE j.message_id = :key" + _ATTEMPT_FILTERS)
+_ENDPOINT_ATTEMPTS = text(_ATTEMPT_ROWS + " WHERE a.endpoint_id = :key" + _ATTEMPT_FILTERS)
 
 
 def _position(after: After) -> dict[str, Any]:
@@ -129,11 +132,15 @@ class SqlLogRepository:
         limit: int,
         after: After,
     ) -> builtins.list[Attempt]:
+        query, key = (
+            (_MESSAGE_ATTEMPTS, message_id)
+            if message_id is not None
+            else (_ENDPOINT_ATTEMPTS, endpoint_id)
+        )
         result = await self._conn.execute(
-            _ATTEMPTS,
+            query,
             {
-                "message": message_id,
-                "endpoint": endpoint_id,
+                "key": key,
                 "status": status,
                 "since": since,
                 "limit": limit,

@@ -23,9 +23,10 @@ _FINISH = (
     " WHERE message_id = $1"
 )
 _ATTEMPT = (
-    "INSERT INTO delivery_attempts (tenant_id, id, job_id, attempt_number, fencing_token,"
-    " worker_id, started_at, finished_at, status_code, latency_ms, error_class)"
-    " SELECT tenant_id, $2, id, $3, 1, 'w1', now() - $4 * interval '1 s', now(), $5, 40, $6"
+    "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id, attempt_number,"
+    " fencing_token, worker_id, started_at, finished_at, status_code, latency_ms, error_class)"
+    " SELECT tenant_id, $2, id, endpoint_id, $3, 1, 'w1', now() - $4 * interval '1 s', now(),"
+    " $5, 40, $6"
     " FROM delivery_jobs WHERE message_id = $1"
 )
 

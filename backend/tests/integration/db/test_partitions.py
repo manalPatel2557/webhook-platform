@@ -62,11 +62,13 @@ async def test_creates_ahead_is_idempotent_and_drops_after_retention(
         seed.endpoint,
     )
     await owner.execute(
-        "INSERT INTO delivery_attempts (tenant_id, id, job_id, attempt_number, fencing_token,"
-        " worker_id, started_at) VALUES ($1, $2, $3, 1, 1, 'w1', '2099-01-01 23:59:59+00')",
+        "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id, attempt_number,"
+        " fencing_token, worker_id, started_at)"
+        " VALUES ($1, $2, $3, $4, 1, 1, 'w1', '2099-01-01 23:59:59+00')",
         seed.tenant,
         attempt,
         job,
+        seed.endpoint,
     )
 
     # 37 days on, the cutoff is 2099-01-08: days 1-7 have ended before it, day 8 has not

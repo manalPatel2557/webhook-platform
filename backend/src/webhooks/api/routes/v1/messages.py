@@ -77,6 +77,25 @@ def _no_constants(name: str) -> NoReturn:
     raise ValueError(f"{name} is not JSON")
 
 
+def _no_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("duplicate key")
+    return found
+
+
+MAX_DEPTH = 64  # C.8.1, T20
+
+
+def _too_deep(value: object, depth: int = 1) -> bool:
+    if depth > MAX_DEPTH:
+        return True
+    children = (
+        value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    )
+    return any(_too_deep(child, depth + 1) for child in children)
+
+
 # The body is parsed here, not by FastAPI, so decimals keep their digits (DB-07); the
 # contract still documents it.
 _BODY = {
@@ -101,9 +120,16 @@ async def send_message(
     if len(raw) > MAX_REQUEST_BYTES:
         raise PayloadTooLargeError(f"The request is above {MAX_REQUEST_BYTES} bytes.")
     try:
-        parsed = json.loads(raw, parse_float=Decimal, parse_constant=_no_constants)
-    except ValueError:
+        parsed = json.loads(
+            raw,
+            parse_float=Decimal,
+            parse_constant=_no_constants,
+            object_pairs_hook=_no_duplicates,
+        )
+    except (ValueError, RecursionError):  # RecursionError: nesting deep enough to break json
         raise BadRequestError("Request body is not valid JSON.") from None
+    if _too_deep(parsed):
+        raise BadRequestError(f"Request body is nested deeper than {MAX_DEPTH} levels.")
     try:
         body = MessageCreate.model_validate(parsed)
     except ValidationError as e:

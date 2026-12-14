@@ -176,3 +176,17 @@ table for seven days, which is the only way to notice such a change.
 From V1.1, the backup will also export each tenant's chain head. A superuser will then still
 be able to rewrite a chain between two daily checkpoints, but not without the change showing
 against the exported heads (risk R2).
+
+## 4. Public demo through the tunnel
+
+`docker compose --profile tunnel up -d` starts `cloudflared`, which dials out to Cloudflare and
+prints a random `https://*.trycloudflare.com` address in its log
+(`docker compose logs tunnel`). No port on this machine is opened. The address changes on every
+restart.
+
+**Before you start it, know what it exposes.** V1.0 has open registration and no rate limits
+(FR-OPS-05 is V1.1). Anyone who finds the address can register, create endpoints pointing at any
+public HTTPS host and use the worker to send signed requests there, up to 50 endpoints per
+application. Run the tunnel only for a short demo, with known people, and stop it afterwards
+(`docker compose stop tunnel`). Never start it with `WEBHOOK_DEV_MODE=true` (plain-HTTP endpoints)
+or together with the benchmark overlay (`tools/load-tests/compose.bench.yml`).

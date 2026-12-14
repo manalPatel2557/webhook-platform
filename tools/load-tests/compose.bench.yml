@@ -1,0 +1,23 @@
+# Benchmark overlay (NFR-PERF-01 to 04, docs/benchmarks.md). Use with the main file:
+#   docker compose -p whbench -f docker-compose.yml -f tools/load-tests/compose.bench.yml up -d --build
+# The SSRF guard (correctly) refuses private addresses, so the receiver sits on an isolated bridge
+# whose subnet is a public range. Nothing leaves the machine: only the worker and the receiver are on it.
+# shortcut: containers on this bridge cannot reach the real 203.0.114.0/24; benchmark use only.
+# Never attach another service (postgres, api) to `bench`: every tenant could reach it through the
+# worker. Never combine with --profile tunnel, and reset WEBHOOK_DEV_MODE afterwards.
+services:
+  receiver:  # answers every webhook with 200 at once, so the platform is what gets measured
+    image: caddy:2.11-alpine
+    command: ["caddy", "respond", "--listen", ":9000", "ok"]
+    networks:
+      bench:
+        ipv4_address: 203.0.114.10
+
+  worker:
+    networks: [default, bench]
+
+networks:
+  bench:
+    ipam:
+      config:
+        - subnet: 203.0.114.0/24

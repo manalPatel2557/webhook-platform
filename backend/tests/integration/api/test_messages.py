@@ -180,6 +180,18 @@ def test_keys_belong_to_one_tenant(client: TestClient, owner: Headers, app_id: s
         ('{"event_type": "invoice.paid", "data": {"x": NaN}}', 400, "bad_request"),
         ('{"event_type": "invoice.paid", "data": {"x": "\\ud800"}}', 400, "bad_request"),
         ("{not json", 400, "bad_request"),
+        # C.8.1, T20: duplicate keys and nesting deeper than 64 levels are refused
+        ('{"event_type": "invoice.paid", "data": {"x": 1, "x": 2}}', 400, "bad_request"),
+        (
+            '{"event_type": "invoice.paid", "data": {"a": ' + "[" * 63 + "]" * 63 + "}}",
+            400,
+            "bad_request",
+        ),
+        (
+            '{"event_type": "invoice.paid", "data": {"a": ' + "[" * 5000 + "]" * 5000 + "}}",
+            400,
+            "bad_request",
+        ),
     ],
 )
 def test_invalid_messages_are_rejected(
@@ -190,6 +202,12 @@ def test_invalid_messages_are_rejected(
     assert response.json()["error"]["code"] == code
     if code == "validation_failed" and "hello" in content:
         assert response.json()["error"]["details"][0]["field"] == "data"
+
+
+def test_nesting_of_64_levels_is_accepted(client: TestClient, owner: Headers, app_id: str) -> None:
+    # body object, data object and 62 arrays: 64 levels (C.8.1)
+    content = '{"event_type": "invoice.paid", "data": {"a": ' + "[" * 62 + "]" * 62 + "}}"
+    assert _send(client, owner, app_id, content).status_code == 202
 
 
 def test_payload_size_limit(client: TestClient, owner: Headers, app_id: str) -> None:

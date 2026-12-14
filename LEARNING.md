@@ -60,6 +60,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 50 | Contract tests across languages: one generator, three independent verifiers (Python, JavaScript, Go) using the official Standard Webhooks libraries; positive and negative cases; pinning a Go module with `go.mod`/`go.sum` | `backend/tests/contract/`, `.github/workflows/contract.yml` | ☐ | ☐ | |
 | 51 | Chaos testing without a chaos tool: killing a worker by cancelling its tasks, simulating a database restart with `pg_terminate_backend`, moving a lease's expiry forward instead of waiting; counting accepted vs delivered IDs to prove no loss | `tests/integration/db/test_reliability.py` | ☐ | ☐ | |
 | 52 | Backups and recovery: `pg_dump`/`pg_restore` custom format, `age` public-key encryption, RPO and RTO, retention, restoring into a new database, why a restore test must use the stored keys; Compose profiles; why a superuser bypasses RLS even when it is forced | `infra/backup/`, `services/restore_check.py`, `docs/operator-guide.md` | ☐ | ☐ | |
+| 53 | Load testing and release checks: prepared-statement generic plans vs catch-all `:x IS NULL OR` filters (why route 31 got its own fixed query); denormalising a column to make an index possible on a partitioned table; process-level scaling (`WEB_CONCURRENCY`) and connection budgets; k6 arrival-rate executors (why a fixed rate exposes queueing that a fixed number of users hides), percentiles, saturation; queue latency vs HTTP latency measured from the database; a reverse proxy's body limit and HSTS (Caddy); outbound-only tunnels; mapping controls to OWASP ASVS | `tools/load-tests/`, `infra/caddy/Caddyfile`, `docs/benchmarks.md`, `docs/asvs-mapping.md` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -167,6 +168,11 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `infra/backup/restore-test.sh`, `self-test.sh` | Release gate: backup → retention and encryption checks → restore → open every secret (DR-11, DR-14) | 52 | ☐ | ☐ |
 | `backend/src/webhooks/services/restore_check.py` (+ `cli/admin.py check-secrets`) | Opens every stored secret with the loaded master key; prints IDs only | 33, 52 | ☐ | ☐ |
 | `docs/operator-guide.md` | Backups, restore, master-key backup and loss, audit checkpoints (DR-11, DR-13, DR-14) | 52 | ☐ | ☐ |
+| `infra/caddy/Caddyfile` (+ `caddy`, `tunnel` in `docker-compose.yml`) | Front proxy: 270,336-byte body limit with the API's error shape, HSTS; cloudflared quick tunnel, opt-in | 53 | ☐ | ☐ |
+| `tools/load-tests/ingest.js`, `lists.js`, `delivery.sql`, `seed_attempts.sql`, `compose.bench.yml` | Benchmark: ingestion at a fixed rate, list queries over 1M attempts, delivery lag from the database (NFR-PERF-01 to 06) | 53 | ☐ | ☐ |
+| `backend/migrations/versions/0007_due_tenants_probe.py` | `due_tenants()` as a `LATERAL` per-tenant probe with `LIMIT 1` through partial indexes (CR-11) | 53 | ☐ | ☐ |
+| `backend/migrations/versions/0006_attempt_endpoint_index.py` | `endpoint_id` on attempts, backfilled with RLS lifted for the owner, and the route 31 index (CR-09) | 53 | ☐ | ☐ |
+| `docs/benchmarks.md`, `docs/release-checklist.md`, `docs/asvs-mapping.md`, `docs/adr/README.md` | Release evidence: benchmark conditions and results, hand-checked gates, ASVS mapping, ADR index | 53 | ☐ | ☐ |
 
 ## Open questions
 
@@ -245,6 +251,12 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - A secret sealed by a master key that is no longer loaded makes `EnvelopeCipher.open` raise `ValueError`, which `DeliveryService.deliver` does not catch (only `KeyProviderUnavailableError`); the behaviour for such jobs is not tested. Decide whether a missing key should defer or dead-letter.
 
 - The backup image (`infra/backup/Dockerfile`) is not scanned by Trivy in CI (only the backend image is).
+
+- **Benchmark findings (M7 block 7, `docs/benchmarks.md`):** run 1 found three limits, fixed by CR-08 (dispatcher no longer skips a tenant that is only at its endpoint caps; 0.25 s idle pause), CR-09 (`endpoint_id` on attempts + index, migration 0006) and CR-10 (4 API processes). Run 2: delivery lag p95 306 ms and list queries p95 25 ms now meet their targets; ingestion reached 117 msg/s (target 500). CR-11 (migration 0007) made `lookup.due_tenants()` a per-tenant index probe: 60 ms → 2.4 ms at 100k due jobs, PostgreSQL 620% → 402% CPU under load (run 3). **Still open, needs a decision:** delivery stays at ~22/s per tenant with 2 endpoints, bounded by the per-endpoint row lock at ATTEMPT START and RECORD (DB-15, ADR 0010) and the 10-in-flight cap (DB-13); and the API spends about 34 ms of CPU per message (profile it). `delivery_jobs_due_global` may now be unused.
+
+- The compose owner role is a superuser (shortcut in `docker-compose.yml`). The API does not use it, but make it a plain role before the tunnel exposes a real deployment.
+
+- Caddy answers an oversized body with `request_id: null` (it has no request ID); every other error carries one.
 
 ## Weak spots
 

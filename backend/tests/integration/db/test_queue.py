@@ -259,12 +259,14 @@ async def test_expired_leases_that_may_not_be_sent_again_are_settled(
         attempts,
     )
     await owner.execute(
-        "INSERT INTO delivery_attempts (tenant_id, id, job_id, attempt_number, fencing_token,"
-        " worker_id, started_at) VALUES ($1, $2, $3, $4, 1, 'gone', now() - interval '2 min')",
+        "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id, attempt_number,"
+        " fencing_token, worker_id, started_at)"
+        " VALUES ($1, $2, $3, $5, $4, 1, 'gone', now() - interval '2 min')",
         shop.tenant,
         new_id("att"),
         job,
         attempts,
+        endpoint,
     )
     await owner.execute("UPDATE endpoints SET enabled = $2 WHERE id = $1", endpoint, enabled)
     assert shop.tenant in await _worker(uow).due_tenants(1000)

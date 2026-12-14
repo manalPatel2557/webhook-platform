@@ -181,10 +181,11 @@ async def test_attempt_outside_every_partition_fails(owner: asyncpg.Connection, 
     )
     with pytest.raises(CheckViolationError, match="no partition"):  # DB-19: no default partition
         await owner.execute(
-            "INSERT INTO delivery_attempts (tenant_id, id, job_id,"
+            "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id,"
             " attempt_number, fencing_token, worker_id, started_at)"
-            " VALUES ($1, $2, $3, 1, 1, 'w1', '2000-01-01 00:00+00')",
+            " VALUES ($1, $2, $3, $4, 1, 1, 'w1', '2000-01-01 00:00+00')",
             seed.tenant,
             new_id("att"),
             job,
+            seed.endpoint,
         )

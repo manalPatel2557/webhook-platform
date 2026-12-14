@@ -11,8 +11,10 @@ from typing import Any
 import asyncpg
 import pytest
 
+from webhooks.core.ids import new_id
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.domain.secrets import format_secret
+from webhooks.worker import dispatcher
 
 from .conftest import (
     SECRET,
@@ -50,6 +52,10 @@ async def test_delivers_a_signed_webhook(
     )
     assert request["host"] == f"127.0.0.1:{chaos[1]}"
     assert request["signature_valid"] is True
+    # CR-09: the attempt carries its job's endpoint, which route 31 lists by
+    [attempt] = await _attempts(owner, job)
+    endpoint = await owner.fetchval("SELECT endpoint_id FROM delivery_jobs WHERE id = $1", job)
+    assert attempt["endpoint_id"] == endpoint
 
 
 async def test_no_transaction_is_open_while_the_receiver_is_slow(
@@ -64,9 +70,11 @@ async def test_no_transaction_is_open_while_the_receiver_is_slow(
     async with running(_dispatcher(uow)):
         await _until(lambda: _true(bool(received)))
         await asyncio.sleep(0.2)
+        # a transaction held across the request would be >= 0.2 s old; the loop's own short
+        # polling transactions may be caught in flight and are not what FR-DEL-14 forbids
         open_transactions = await owner.fetchval(
-            "SELECT count(*) FROM pg_stat_activity"
-            " WHERE usename = 'webhook_worker' AND xact_start IS NOT NULL"
+            "SELECT count(*) FROM pg_stat_activity WHERE usename = 'webhook_worker'"
+            " AND xact_start < clock_timestamp() - interval '150 ms'"
         )
         assert open_transactions == 0
         assert await _status(owner, job) == "in_flight"
@@ -126,3 +134,34 @@ async def test_a_killed_worker_job_is_taken_over_with_the_same_webhook_id(
     assert (first["error_class"], first["worker_id"]) == ("lease_expired", "dying")
     assert (second["status_code"], second["worker_id"]) == (200, "rescuer")
     assert [r["webhook_id"] for r in received] == [shop.message, shop.message]
+
+
+async def test_a_tenant_at_its_endpoint_cap_is_not_skipped(
+    uow: SqlUnitOfWork,
+    owner: asyncpg.Connection,
+    shop: Shop,
+    chaos: tuple[ModuleType, int],
+    received: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CR-08 (C.7.8): 15 jobs to one endpoint, 10 in flight at a time. The 11th is claimed
+    when a send finishes, not after the idle-tenant pause (set to 30 s here to make it show)."""
+    monkeypatch.setattr(dispatcher, "SKIP", 30.0)
+    job = await _job_to(owner, shop, chaos[1], "/slow/0.5")
+    endpoint = await owner.fetchval("SELECT endpoint_id FROM delivery_jobs WHERE id = $1", job)
+    await owner.execute(
+        "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status)"
+        " SELECT $1, id, $2, $3, 'pending' FROM unnest($4::text[]) AS id",
+        shop.tenant,
+        shop.message,
+        endpoint,
+        [new_id("job") for _ in range(14)],
+    )
+    succeeded = "SELECT count(*) FROM delivery_jobs WHERE endpoint_id = $1 AND status = 'succeeded'"
+    async with running(_dispatcher(uow)):
+        await _until(lambda: _true(len(received) >= 10))
+        await _until(lambda: _count_is(owner, succeeded, endpoint, 15), seconds=5)
+
+
+async def _count_is(owner: asyncpg.Connection, sql: str, arg: str, count: int) -> bool:
+    return bool(await owner.fetchval(sql, arg) == count)

@@ -1,7 +1,7 @@
 # Local stack (design C.7.3): postgres, migrate, api, worker and partitions;
-# caddy and cloudflared in M7. Start with: docker compose up -d --build
+# caddy in front of the api; cloudflared is opt-in (--profile tunnel). Start with: docker compose up -d --build
 # Backups (DR-11) are opt-in: docker compose --profile backup up -d (docs/operator-guide.md).
-# The api listens on http://127.0.0.1:8000.
+# The api is reached through caddy on http://127.0.0.1:8000.
 # shortcut: database URLs are built from the passwords, so passwords must be URL-safe
 # (letters, digits, - _ . ~); switch to separate host/user/password settings if that bites.
 # shortcut: POSTGRES_USER (webhook_owner) is a superuser in this image, which is fine for local
@@ -45,15 +45,38 @@ services:
       WEBHOOK_CURSOR_KEY: ${WEBHOOK_CURSOR_KEY:?set WEBHOOK_CURSOR_KEY in .env}
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
+      # uvicorn processes (CR-10); each pools up to 15 connections, PostgreSQL allows 100
+      WEB_CONCURRENCY: ${WEBHOOK_API_PROCESSES:-4}
     secrets:
       - master_key
-    ports:
-      - "127.0.0.1:8000:8000"   # caddy and the tunnel front it in M7
     read_only: true
     restart: unless-stopped
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  caddy:  # front proxy: 270,336-byte body limit and HSTS (infra/caddy/Caddyfile, FR-ING-05)
+    image: caddy:2.11-alpine
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:8000:8080"   # localhost only; the public path is the tunnel
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs: ["/data:uid=1000,gid=1000", "/config:uid=1000,gid=1000"]
+    restart: unless-stopped
+    depends_on: [api]
+
+  tunnel:  # C-01, T25: dials out to Cloudflare, so no inbound port is opened; prints the public URL
+    # Exposes open registration with no rate limits (V1.0): short demos only, see operator guide §4.
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: ["tunnel"]
+    # shortcut: a quick tunnel (random trycloudflare.com URL, no account, new URL on restart);
+    # switch to a named tunnel with TUNNEL_TOKEN when the demo needs a stable address.
+    command: ["tunnel", "--no-autoupdate", "--url", "http://caddy:8080"]
+    read_only: true
+    restart: unless-stopped
+    depends_on: [caddy]
 
   worker:  # delivers webhooks (M5); scale with: docker compose up -d --scale worker=4
     build: ./backend

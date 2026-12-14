@@ -168,14 +168,15 @@ class SqlJobRepository:
             return None
         started_at = await self._conn.scalar(
             text(
-                "INSERT INTO delivery_attempts (tenant_id, id, job_id, attempt_number,"
-                " fencing_token, worker_id, started_at) VALUES"
-                " (current_setting('app.tenant_id'), :id, :job, :number, :token, :worker, now())"
+                "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id, attempt_number,"
+                " fencing_token, worker_id, started_at) VALUES (current_setting('app.tenant_id'),"
+                " :id, :job, :endpoint, :number, :token, :worker, now())"
                 " RETURNING started_at"
             ),
             {
                 "id": new_id("att"),
                 "job": lease.job_id,
+                "endpoint": lease.endpoint_id,
                 "number": count,
                 "token": lease.token,
                 "worker": worker_id,

@@ -1,0 +1,30 @@
+# Front proxy (design C.7.2, C.8.1): body size limit before the API (FR-ING-05, T20) and HSTS
+# (FR-END-10). TLS ends at the Cloudflare edge; the tunnel reaches this listener over the Compose
+# network, so Caddy itself serves plain HTTP and runs no admin API.
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	request_body {
+		max_size 270336
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy api:8000
+
+	# the C.8.3 error shape for the one error Caddy answers itself
+	handle_errors 413 {
+		# site headers do not reach responses built here, so repeat them
+		header {
+			Content-Type application/json
+			Cache-Control no-store
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			-Server
+		}
+		respond `{"error":{"code":"payload_too_large","message":"The request body is above 270336 bytes.","request_id":null}}` 413
+	}
+}

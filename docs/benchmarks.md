@@ -1,0 +1,131 @@
+# Benchmarks (NFR-PERF-01 to 06)
+
+Every run states its conditions (NFR-PERF-06). Queue latency and HTTP latency are reported
+separately; both come from the database (`tools/load-tests/delivery.sql`), because V1.0 has no
+metrics (CR-05).
+
+## Run 3 — 14 December 2026, after CR-11 (`due_tenants()` probe), dev machine
+
+Same conditions as run 2's sustained run (4 API processes, 4 workers, 2 endpoints, 100 msg/s
+offered for 10 min, fresh stack), plus migration 0007.
+
+| Measure | Run 3 | Run 2 |
+| --- | --- | --- |
+| `due_tenants()` with ~100k due jobs | 2.4 ms idle (old query on the same data: 60 ms); **16 ms** at the end of the run with 102k pending | 134 ms |
+| Ingestion accepted | **95 msg/s**, 0.04% errors, p50 4.9 s, p99 24.6 s | 88 msg/s, 0.14% errors, p99 30.3 s |
+| Delivery | about **22 attempts/s**; 102,073 jobs pending at the end; HTTP p95 143 ms | about 19 attempts/s |
+| CPU (`docker stats` at 5 min) | api 408%, **postgres 402%**, workers 89 / 41 / 27 / 5% | postgres 620% |
+
+`due_tenants()` no longer grows with the backlog, but it was not what held delivery back. What
+limits delivery now is per endpoint: each attempt locks its endpoint row (`FOR NO KEY UPDATE`,
+the DB-15 lock order) at ATTEMPT START and RECORD, and an endpoint has at most 10 sends in
+flight (DB-13), so with 2 endpoints the sends queue on two rows while ingestion keeps
+PostgreSQL busy. That ordering is core to the claim design (ADR 0010); changing it is a design
+decision, not a tuning step. Runs with more endpoints per tenant would show how far it spreads.
+
+## Run 2 — 14 December 2026, after CR-08, CR-09, CR-10, dev machine
+
+Same machine, PostgreSQL settings, payload, receiver, k6 version and 2 endpoints as run 1. Changes:
+the dispatcher no longer skips a tenant that is only at its endpoint caps, and its idle pause is
+0.25 s (CR-08); attempts carry `endpoint_id` with an index for route 31 (CR-09, migration 0006);
+the API runs **4 uvicorn processes** (CR-10). Workers: 1 for the lag and 500/s runs, **4**
+(`--scale worker=4`) for the sustained run. Each run on a fresh stack except the 500/s run, which
+followed the lag run.
+
+| Requirement | Target | Load | Result | Run 1 | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| NFR-PERF-01 ingestion latency | p99 < 50 ms at 500 msg/s | 500 msg/s offered, 2 min | **117 msg/s** accepted, 0.01% errors; p50 7.3 s, p99 24.3 s. CPU: api 409% (4 processes), postgres 318%, worker 96% | 75 msg/s, p99 38 s | **Missed** |
+| NFR-PERF-02 sustained ingestion | 1,000 msg/s for 10 min, < 0.1% errors | 100 msg/s offered, 10 min, 4 workers | 88 msg/s accepted, **0.14% errors**, p50 6.9 s, p99 30.3 s; postgres 620% CPU | 60 msg/s held, 0 errors | **Missed**; 100/s is above capacity |
+| NFR-PERF-03 delivery lag | p95 < 1 s | 10 msg/s, 30 s, 1 worker | Queue **p50 134 ms, p95 306 ms, p99 317 ms**; HTTP p50 8 ms, p95 13 ms; 600/600 succeeded | p95 2.18 s | **Met** at low load |
+| NFR-PERF-03 under load | — | 100 msg/s (200 jobs/s), 4 workers | About 19 attempts/s; 95,436 jobs pending at the end; HTTP p95 190 ms | 33/s at 60 msg/s | Backlog grows |
+| NFR-PERF-04 list queries | p95 < 300 ms with 1M attempts | 1,013,319 attempts, 553,643 messages; 20 iterations/s × 3 lists, 2 min, workers stopped | All three lists: **p50 15 ms, p95 25 ms, p99 31 ms**, 0 errors. Route 31 single query 1.7 ms (index scan per partition) | Route 31 8.4 s, 48% timeouts | **Met** |
+| NFR-PERF-05 pools | Pools, no per-request connections | all runs | 4 API pools + 4 worker pools within `max_connections` 100; no connection errors | | **Pass** |
+
+### What limits it now
+
+1. **`due_tenants()` grows with the backlog.** It groups every due job on each call (134 ms with
+   95k due jobs), and every worker calls it on every pass; PostgreSQL reached 620% CPU in the
+   sustained run. A cheaper form (for example reading `delivery_jobs_due_global` per tenant, or
+   caching it for a pass interval) changes C.5.4/C.5.6 and needs the author's decision.
+2. **Two hot endpoint rows.** Every attempt locks its endpoint row (`FOR NO KEY UPDATE`, the lock
+   order of DB-15), so with 2 endpoints the 4 workers mostly wait on each other (two workers near
+   idle). More endpoints spread this; it is the design's per-endpoint ordering, not a defect.
+3. **The API path is CPU-heavy**: about 34 ms of CPU per accepted message (4 cores for 117 msg/s).
+   Profiling the request (several statements per message, RLS settings, JSON canonicalisation) is
+   the next step before more processes.
+4. On this laptop the load generator, PostgreSQL, the API and the workers share 16 threads, so
+   absolute numbers are low; the ratios between runs are the useful part.
+
+## Run 1 — 14 December 2026, first baseline, dev machine
+
+**These are laptop figures, not server figures.** The load generator, the receiver and the
+platform share one machine.
+
+### Conditions
+
+| Item | Value |
+| --- | --- |
+| Hardware | Intel Core i5-1240P (12 cores, 16 threads), 16 GB RAM, NVMe SSD (WD SN740), Windows 11 Home |
+| Docker | Docker Desktop, engine 29.10.1, WSL 2 VM with 16 CPUs and 7.6 GB RAM |
+| Commit | `99f7f46` plus the uncommitted M7 block 7 changes (Caddy in front of the API) |
+| Stack | `docker-compose.yml` + `tools/load-tests/compose.bench.yml`, project `whbench`; requests go k6 → caddy → api |
+| PostgreSQL | 16.16, image defaults: `shared_buffers` 128 MB, `work_mem` 4 MB, `effective_cache_size` 4 GB, `max_connections` 100, `synchronous_commit` on, `fsync` on |
+| API | 1 uvicorn process; SQLAlchemy pool 5 + 10 overflow |
+| Workers | 1 worker; at most 100 sends in flight, 10 per endpoint (DB-13) |
+| Tenants, applications, endpoints | 1 tenant per run, 1 application, **2 endpoints** subscribed to every type (each message gives 2 jobs) |
+| Receiver | Caddy answering `200 ok` immediately, on an isolated bridge (`compose.bench.yml`) |
+| Payload | `data` with a 1,024-byte string; the stored envelope is about 1.1 KB |
+| Load generator | k6 2.4.0 (`grafana/k6:2.4.0`), constant-arrival-rate executor |
+| Mode | `WEBHOOK_DEV_MODE=true` (plain HTTP to the receiver) |
+
+### Results
+
+| Requirement | Target | Load | Result | Verdict |
+| --- | --- | --- | --- | --- |
+| NFR-PERF-01 ingestion latency | p99 < 50 ms at 500 msg/s | 500 msg/s offered for 2 min | Only **75 msg/s** accepted; 0.48% errors (timeouts); p50 10.4 s, p99 38.2 s; 50,285 requests not sent (k6 ran out of VUs) | **Missed** |
+| NFR-PERF-02 sustained ingestion | 1,000 msg/s for 10 min, < 0.1% errors | not run at 1,000/s (capacity is about 75/s, row above); **60 msg/s for 10 min** instead | 35,985 accepted, **0 errors**, 16 dropped; p50 33 ms, p95 2.34 s, p99 5.03 s | **Missed** at the target rate; stable at 60/s |
+| NFR-PERF-03 delivery lag | p95 < 1 s, healthy endpoints | 10 msg/s for 10 s (smoke run) | Queue p50 1.31 s, p95 2.18 s, p99 2.40 s; HTTP p50 33 ms, p95 40 ms; 202/202 succeeded | **Missed** |
+| NFR-PERF-03 under load | — | 60 msg/s (120 jobs/s) for 10 min | Delivery throughput about **33 attempts/s**; 63,816 jobs still pending at the end; HTTP p50 55 ms, p95 89 ms, 0 failed | Backlog grows |
+| NFR-PERF-04 list queries | p95 < 300 ms with 1M attempts | 1,028,992 attempts, 549,153 messages; 20 iterations/s × 3 lists, 2 min, worker stopped | Messages list (route 28) 23 ms, message attempts (route 30) 269 ms single query; **endpoint attempts (route 31) 8.4 s single query, idle database**; under load p50 30 s, 48% of requests timed out at 60 s | **Missed** (route 31) |
+| NFR-PERF-05 pools | Pools, no per-request connections | all runs | One engine per process; no connection errors | **Pass** |
+
+### What limits it
+
+1. **API: one process, CPU-bound.** At 150 msg/s offered, the api container used 99.5% of one core
+   while PostgreSQL used 90% (`docker stats`). The first lever is more API processes
+   (uvicorn `--workers` or several `api` replicas behind caddy), then profiling the request path.
+2. **Worker pacing.** When a tenant's endpoints are at their in-flight cap, the next claim finds
+   nothing and the dispatcher skips the tenant for 1 s (`worker/dispatcher.py`, `SKIP`). With
+   2 endpoints × 10 in flight, one tenant gets about 20 sends per second plus send time, which
+   matches the 33 attempts/s measured and the 1.3 s lag at 10 msg/s.
+3. **Route 31 has no supporting index.** Listing an endpoint's attempts joins every attempt to its
+   job and sorts all of them (`Sort Method: external merge, Disk: 110 MB`). C.5.7 has no index on
+   `delivery_attempts` by time, and attempts carry no `endpoint_id`.
+
+### Not covered by this run
+
+- C.5.8 asks the NFR-PERF-04 benchmark to seed 1M attempts **per day for 30 days** and measure
+  claim latency while partitions are dropped. This run seeded 1M attempts into one day and measured
+  no claim latency; route 31 already misses its target at that size.
+- Seeded IDs are random, not time-ordered ULIDs, so ID order differs from `created_at` order.
+
+None of these is a V1.0 release gate (C.11.2: performance targets are measured and published).
+Changing them changes the design (C.5.7, C.7.8, deployment), so they wait for the author's
+decision. The target values stay as written until then; RB-1.5 sets them after the fixes are
+decided.
+
+### Reproduce
+
+```
+docker compose -p whbench --env-file <bench.env> -f docker-compose.yml -f tools/load-tests/compose.bench.yml up -d --build
+docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s" -e RATE=500 -e DURATION=2m -e EMAIL=bench-<unique>@example.com grafana/k6:2.4.0 run /s/ingest.js
+docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start, UTC>" < tools/load-tests/delivery.sql
+docker compose -p whbench stop worker
+docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v tenant=<ten_...> -v messages=500000 < tools/load-tests/seed_attempts.sql
+docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s" -e EMAIL=<the ingest EMAIL> grafana/k6:2.4.0 run /s/lists.js
+docker compose -p whbench down -v
+```
+
+`<bench.env>` needs `POSTGRES_PASSWORD`, `WEBHOOK_APP_PASSWORD`, `WEBHOOK_WORKER_PASSWORD`,
+`WEBHOOK_CURSOR_KEY`, `WEBHOOK_MASTER_KEY_FILE` (32 random bytes, base64) and
+`WEBHOOK_DEV_MODE=true`.

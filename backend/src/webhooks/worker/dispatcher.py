@@ -3,15 +3,18 @@
 Each pass asks which tenants have due work, claims for each in turn, and hands every lease to
 its own task, which sends while a renewer extends the lease every 20 seconds. The loop never
 waits for sends: it claims again while it is below its in-flight cap. A tenant whose claim came
-back empty is skipped for a second. On stop it claims nothing more and gives the sends in
-flight a grace period; a send still running after it is cancelled, and its lease simply
-expires, so another worker takes the job over (DB-06).
+back empty while none of its sends are in flight is skipped for a quarter second; one with sends
+in flight is only at its endpoint caps, so it is claimed again as soon as a send finishes. On
+stop it claims nothing more and gives the sends in flight a grace period; a send still running
+after it is cancelled, and its lease simply expires, so another worker takes the job over
+(DB-06).
 """
 
 import asyncio
-import contextlib
 import logging
 import time
+from collections import Counter
+from functools import partial
 
 from webhooks.core.logging import bind
 from webhooks.domain.delivery import Lease
@@ -21,7 +24,7 @@ log = logging.getLogger(__name__)
 
 RENEW_EVERY = 20.0  # seconds; the lease is 60 s (FR-DEL-05)
 GRACE = 25.0  # seconds to finish sends after SIGTERM; requests time out after 15 s (NFR-REL-04)
-SKIP = 1.0  # seconds a tenant with nothing claimable is skipped (C.7.8)
+SKIP = 0.25  # seconds a tenant with nothing due and nothing in flight is skipped (C.7.8, CR-08)
 PER_ENDPOINT = 10  # the default endpoint limit (DB-13)
 
 
@@ -31,7 +34,7 @@ class Dispatcher:
         service: DeliveryService,
         *,
         max_in_flight: int = 100,
-        idle: float = 1.0,
+        idle: float = SKIP,
         renew_every: float = RENEW_EVERY,
         grace: float = GRACE,
     ) -> None:
@@ -42,17 +45,23 @@ class Dispatcher:
         self._grace = grace
         self._tasks: set[asyncio.Task[None]] = set()
         self._skip: dict[str, float] = {}
+        self._busy: Counter[str] = Counter()  # sends in flight per tenant
 
     async def run(self, stop: asyncio.Event) -> None:
+        stopping = asyncio.create_task(stop.wait())
         while not stop.is_set():
             try:
                 claimed = await self._pass(stop)
             except Exception:  # the database may be restarting: keep the worker alive
                 log.exception("Claim pass failed")
                 claimed = False
-            if not claimed:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), self._idle)
+            if not claimed:  # wake on stop, on a finished send (its endpoint has room), or idle
+                await asyncio.wait(
+                    {stopping, *self._tasks},
+                    timeout=self._idle,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+        stopping.cancel()
         await self._drain()
 
     async def _pass(self, stop: asyncio.Event) -> bool:
@@ -67,14 +76,21 @@ class Dispatcher:
             free = self._max - len(self._tasks)
             per_endpoint = min(PER_ENDPOINT, free)
             leases = await self._service.claim(tenant, free // per_endpoint, per_endpoint)
-            if not leases:
+            if not leases and not self._busy[tenant]:  # capped tenants are not skipped
                 self._skip[tenant] = time.monotonic() + SKIP
             for lease in leases:
                 task = asyncio.create_task(self._send(lease))
                 self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                self._busy[tenant] += 1
+                task.add_done_callback(partial(self._finished, tenant))
             claimed = claimed or bool(leases)
         return claimed
+
+    def _finished(self, tenant: str, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        self._busy[tenant] -= 1
+        if not self._busy[tenant]:
+            del self._busy[tenant]
 
     async def _send(self, lease: Lease) -> None:
         bind(tenant_id=lease.tenant_id, message_id=lease.message_id)  # this task's lines only

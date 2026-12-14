@@ -1,0 +1,69 @@
+name: Security
+
+# NFR-SEC-02 gate: no high or critical finding from Semgrep, Bandit, pip-audit, Trivy or
+# gitleaks on main. npm audit: V1.0 has no frontend, so there is nothing to audit.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"  # weekly: new CVEs appear without code changes
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:  # registry Python rules + the SQL string-formatting rule (C.5.9, T27)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install Semgrep
+        run: pip install semgrep==1.188.0
+      - name: Rule test (the SQL rule fires on the fixture)
+        run: semgrep --test --config .semgrep/sql-string-formatting.yml .semgrep/sql-string-formatting.py
+      - name: Scan
+        run: >-
+          semgrep scan --error --metrics=off
+          --config .semgrep/sql-string-formatting.yml --config p/python
+          backend/src backend/migrations
+
+  python:  # Bandit (high severity) and pip-audit (runtime dependencies)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit==1.9.4 pip-audit==2.10.1
+      - name: Bandit
+        run: bandit -q -r backend/src backend/migrations --severity-level high
+      - name: pip-audit
+        run: pip-audit backend
+
+  trivy:  # OS and Python packages in the image that ships
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t webhooks:scan backend
+      - name: Trivy
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
+          image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed webhooks:scan
+
+  gitleaks:  # whole history; known test fixtures are listed in .gitleaksignore
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1
+          git /repo --no-banner --redact

@@ -9,6 +9,8 @@ RUN pip install --no-cache-dir --prefix=/install .
 FROM python:3.12-slim
 # no .pyc writes and unbuffered logs: the container filesystem is read-only (Compose)
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# base-image OS packages lag Debian security fixes; Trivy fails CI on fixable HIGH/CRITICAL (NFR-SEC-02)
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 COPY --from=build /install /usr/local
 WORKDIR /app
 COPY alembic.ini ./

@@ -1,0 +1,25 @@
+# C.5.9 / T27: SQL must use bound parameters; SQL built by string formatting fails CI.
+rules:
+  - id: sql-string-formatting
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL built with string formatting. Use bound parameters
+      (text("... :name"), {"name": value}) instead (design C.5.4, T27).
+    patterns:
+      - pattern-either:
+          - pattern: sqlalchemy.text($Q, ...)
+          - pattern: $X.execute($Q, ...)
+          - pattern: $X.exec_driver_sql($Q, ...)
+          - pattern: $X.executemany($Q, ...)
+          - pattern: $X.fetch($Q, ...)
+          - pattern: $X.fetchrow($Q, ...)
+          - pattern: $X.fetchval($Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          pattern-either:
+            - pattern: f"..."
+            - pattern: '"..." % ...'
+            - pattern: '"...".format(...)'
+            - pattern: '"..." + ...'
+            - pattern: '... + "..."'

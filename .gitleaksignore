@@ -1,0 +1,2 @@
+# Fake credential used as redaction test input (sk_live_ prefix, not a key).
+175777be00bc601a21b4f4208622373dff0ef5ef:backend/tests/security/test_redaction.py:stripe-access-token:24

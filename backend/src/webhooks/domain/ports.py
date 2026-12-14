@@ -231,6 +231,10 @@ class SecretRepository(Protocol):
         """Versions valid at `now`, oldest first."""
         ...
 
+    async def all_versions(self) -> list[tuple[str, SecretVersion]]:
+        """Every stored version of the tenant's secrets as (endpoint ID, version) (DR-14)."""
+        ...
+
 
 class JobRepository(Protocol):
     """The API's cancel, and the worker's queue (C.5.6). Writes after a claim are fenced."""

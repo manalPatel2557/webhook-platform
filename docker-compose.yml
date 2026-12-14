@@ -1,5 +1,6 @@
 # Local stack (design C.7.3): postgres, migrate, api, worker and partitions;
-# caddy, cloudflared and backups in M7. Start with: docker compose up -d --build
+# caddy and cloudflared in M7. Start with: docker compose up -d --build
+# Backups (DR-11) are opt-in: docker compose --profile backup up -d (docs/operator-guide.md).
 # The api listens on http://127.0.0.1:8000.
 # shortcut: database URLs are built from the passwords, so passwords must be URL-safe
 # (letters, digits, - _ . ~); switch to separate host/user/password settings if that bites.
@@ -88,9 +89,48 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  backup:  # DR-11: daily encrypted pg_dump, copied to separate storage, newest 7 kept (C.5.8)
+    build: ./infra/backup
+    profiles: ["backup"]
+    # a failed run is retried after an hour, so one failure does not cost a day (RPO 24 h)
+    command: ["sh", "-c", "while true; do if sh /backup/backup.sh; then sleep 86400; else sleep 3600; fi; done"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-webhook_owner}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-webhooks}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}  # backup.sh refuses to run without it
+      BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
+    volumes:
+      - backups:/backups/local
+      # unset: a named volume on this machine, which backup.sh refuses (it checks the variable)
+      - ${BACKUP_OFFSITE_DIR:-backups_offsite_unset}:/backups/offsite
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  restore-check:  # DR-11, DR-14: opens every secret of a restored database with the master key
+    build: ./backend
+    profiles: ["restore"]  # run on demand only, never by `up`
+    command: ["python", "-m", "webhooks.cli.admin", "check-secrets"]
+    environment:
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${RESTORE_DB:-webhooks_restore}
+      WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
+    secrets:
+      - master_key
+    read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 secrets:
   master_key:  # FR-SEC-06: kept out of the image and the database; back it up separately (DR-14)
     file: ${WEBHOOK_MASTER_KEY_FILE:?set WEBHOOK_MASTER_KEY_FILE in .env}
 
 volumes:
   pgdata:
+  backups:
+  backups_offsite_unset:

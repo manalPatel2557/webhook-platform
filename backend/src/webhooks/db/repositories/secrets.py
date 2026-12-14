@@ -1,8 +1,9 @@
 """Endpoint signing secrets, stored sealed (FR-SEC-01, NFR-SEC-04, DB-18)."""
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.domain.secrets import SealedSecret, SecretVersion
@@ -43,13 +44,25 @@ class SqlSecretRepository:
             ),
             {"endpoint": endpoint_id, "now": now},
         )
-        return [
-            SecretVersion(
-                row.version,
-                row.scheme,
-                SealedSecret(row.ciphertext, row.nonce, row.wrapped_data_key, row.data_key_id),
-                row.valid_from,
-                row.valid_until,
+        return [_version(row) for row in result]
+
+    async def all_versions(self) -> list[tuple[str, SecretVersion]]:
+        result = await self._conn.execute(
+            # explicit as well as RLS: a superuser owner (the restore test) bypasses RLS
+            text(
+                "SELECT * FROM endpoint_secrets"
+                " WHERE tenant_id = current_setting('app.tenant_id')"
+                " ORDER BY endpoint_id, version"
             )
-            for row in result
-        ]
+        )
+        return [(row.endpoint_id, _version(row)) for row in result]
+
+
+def _version(row: Row[Any]) -> SecretVersion:
+    return SecretVersion(
+        row.version,
+        row.scheme,
+        SealedSecret(row.ciphertext, row.nonce, row.wrapped_data_key, row.data_key_id),
+        row.valid_from,
+        row.valid_until,
+    )

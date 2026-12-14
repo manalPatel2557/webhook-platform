@@ -59,6 +59,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 49 | CI security scanners: static analysis (Semgrep custom rules and rule tests, Bandit), dependency and image CVEs (pip-audit, Trivy), secret scanning of git history (gitleaks); why an image needs OS upgrades on top of its base | `.github/workflows/security.yml`, `.semgrep/`, `backend/Dockerfile` | ☐ | ☐ | |
 | 50 | Contract tests across languages: one generator, three independent verifiers (Python, JavaScript, Go) using the official Standard Webhooks libraries; positive and negative cases; pinning a Go module with `go.mod`/`go.sum` | `backend/tests/contract/`, `.github/workflows/contract.yml` | ☐ | ☐ | |
 | 51 | Chaos testing without a chaos tool: killing a worker by cancelling its tasks, simulating a database restart with `pg_terminate_backend`, moving a lease's expiry forward instead of waiting; counting accepted vs delivered IDs to prove no loss | `tests/integration/db/test_reliability.py` | ☐ | ☐ | |
+| 52 | Backups and recovery: `pg_dump`/`pg_restore` custom format, `age` public-key encryption, RPO and RTO, retention, restoring into a new database, why a restore test must use the stored keys; Compose profiles; why a superuser bypasses RLS even when it is forced | `infra/backup/`, `services/restore_check.py`, `docs/operator-guide.md` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -162,6 +163,10 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `.github/workflows/contract.yml` | NFR-COMP-01 gate: runs the generator and the three verifiers on push and PR | 50 | ☐ | ☐ |
 | `.gitleaksignore` | Fingerprint of the one fake key in a redaction test | 49 | ☐ | ☐ |
 | `.github/dependabot.yml` | Weekly updates for pip, the base image and actions (T29) | 49 | ☐ | ☐ |
+| `infra/backup/backup.sh`, `restore.sh`, `Dockerfile` | Daily encrypted dump, off-machine copy, newest 7 kept; restore into a new database (DR-11) | 52 | ☐ | ☐ |
+| `infra/backup/restore-test.sh`, `self-test.sh` | Release gate: backup → retention and encryption checks → restore → open every secret (DR-11, DR-14) | 52 | ☐ | ☐ |
+| `backend/src/webhooks/services/restore_check.py` (+ `cli/admin.py check-secrets`) | Opens every stored secret with the loaded master key; prints IDs only | 33, 52 | ☐ | ☐ |
+| `docs/operator-guide.md` | Backups, restore, master-key backup and loss, audit checkpoints (DR-11, DR-13, DR-14) | 52 | ☐ | ☐ |
 
 ## Open questions
 
@@ -232,6 +237,14 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - C.8.3 has no code for 405; the API answers `method_not_allowed`. Add it to the error table in the SDLC record.
 
 - "Token reuse" in NFR-SEC-01 means refresh-token reuse (FR-AUTH-03, V1.1). In V1.0 it is covered by a logged-out session and a revoked key being refused on the next request. "Signature replay" is stopped by the receiver (T19); the platform's part is that the ID and timestamp are signed, which `test_signing.py` checks. Portal scope and CSRF are V1.1.
+
+- **DR-13 deferred to V1.1** (user decision, 2026-12-14): the audit hash chain (FR-OPS-01) is V1.1, so V1.0 backups export no chain heads; the operator guide says a superuser can change audit entries in V1.0. **Not yet recorded in the SDLC record** (traceability row for DR-13 and C.5.8 "Backups").
+
+- DR-14's "rotate every endpoint secret" uses endpoint replacement in V1.0 (create, reveal, delete), because the rotate route (FR-SEC-02) is V1.1. Messages sent before the replacement cannot reach the new endpoint (replay targets original endpoints only).
+
+- A secret sealed by a master key that is no longer loaded makes `EnvelopeCipher.open` raise `ValueError`, which `DeliveryService.deliver` does not catch (only `KeyProviderUnavailableError`); the behaviour for such jobs is not tested. Decide whether a missing key should defer or dead-letter.
+
+- The backup image (`infra/backup/Dockerfile`) is not scanned by Trivy in CI (only the backend image is).
 
 ## Weak spots
 

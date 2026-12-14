@@ -9,6 +9,9 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    ignore:  # stay on Python 3.12 (requires-python <3.13); only patch-level image updates
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

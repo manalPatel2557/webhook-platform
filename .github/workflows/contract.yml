@@ -1,0 +1,39 @@
+name: Contract
+
+# NFR-COMP-01 gate: v1 signatures from security/signing.py verify with the official Standard
+# Webhooks libraries for Python, JavaScript and Go (all pinned at 1.4.2). v2a arrives in V1.1
+# (FR-SEC-07) with its spec-based verifiers in tools/contract/.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  signatures:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install . standardwebhooks==1.4.2
+      - name: Generate signed fixtures (random secrets, current time)
+        run: python tests/contract/generate.py > "$RUNNER_TEMP/fixtures.json"
+      - name: Python (standardwebhooks)
+        run: python tests/contract/verify.py "$RUNNER_TEMP/fixtures.json"
+      - name: JavaScript (standardwebhooks on npm)
+        run: >-
+          docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" node:22-slim
+          sh -c 'mkdir /j && cd /j && npm install --silent --no-save standardwebhooks@1.4.2
+          && cp /c/verify.mjs . && node verify.mjs /f/fixtures.json'
+      - name: Go (standard-webhooks/libraries/go, pinned in go.mod and go.sum)
+        run: >-
+          docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" golang:1.25
+          sh -c 'cp -r /c /g && cd /g && go run . /f/fixtures.json'

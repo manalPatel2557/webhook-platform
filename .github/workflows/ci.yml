@@ -1,5 +1,9 @@
 name: CI
 
+# fast: everything that needs no database, so most mistakes fail in a minute or two.
+# integration: real PostgreSQL 16, the whole suite and the coverage gate; runs only after fast.
+# dashboard: TypeScript check and production build of the Next.js dashboard.
+# The same fast check runs locally before each push (.githooks/pre-push).
 on:
   push:
     branches: [main]
@@ -8,8 +12,44 @@ on:
 permissions:
   contents: read
 
+concurrency:  # a newer push to the same branch or PR cancels the older run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  backend:
+  fast:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Lint
+        run: |
+          ruff check src tests migrations
+          ruff format --check src tests migrations
+      - name: Type check
+        run: mypy
+      - name: Import contracts
+        run: lint-imports
+      - name: openapi.json matches the routes (run `make openapi` after changing a route)
+        run: |
+          python -c "import json; from webhooks.api.main import app; print(json.dumps(app.openapi(), indent=2))" > "$RUNNER_TEMP/openapi.json"
+          diff -u openapi.json "$RUNNER_TEMP/openapi.json"
+      - name: Unit and security tests (no database)
+        run: pytest tests/unit tests/security
+
+  integration:
+    needs: fast
     runs-on: ubuntu-latest
     services:
       postgres:  # real PostgreSQL 16 for the database tests (design C.5.9)
@@ -36,6 +76,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -49,13 +91,24 @@ jobs:
           POSTGRES_DB: webhooks
           WEBHOOK_APP_PASSWORD: ci-app
           WEBHOOK_WORKER_PASSWORD: ci-worker
-      - name: Lint
-        run: |
-          ruff check src tests migrations
-          ruff format --check src tests migrations
-      - name: Type check
-        run: mypy
-      - name: Import contracts
-        run: lint-imports
-      - name: Tests with coverage gate (NFR-MAIN-01)
+      # the whole suite, so the coverage gate sees unit and integration tests together
+      - name: All tests with coverage gate (NFR-MAIN-01)
         run: pytest --cov --cov-report=term-missing
+
+  dashboard:
+    runs-on: ubuntu-latest
+    container: node:22-slim  # the same Node as dashboard/Dockerfile
+    defaults:
+      run:
+        working-directory: dashboard
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      # shortcut: no package-lock.json yet, so versions float; commit one, then use `npm ci` and cache
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Type check
+        run: npm run typecheck
+      - name: Build
+        run: npm run build

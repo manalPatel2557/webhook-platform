@@ -6,6 +6,7 @@ import socket
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -71,3 +72,16 @@ def bearer(token: str, tenant_id: str | None = None) -> dict[str, str]:
     if tenant_id:
         headers["X-Tenant-Id"] = tenant_id
     return headers
+
+
+def register_owner(client: TestClient) -> tuple[dict[str, str], dict[str, Any]]:
+    """A new tenant's owner: their session headers in that tenant, and the register body."""
+    body = register(client, new_email()).json()
+    return bearer(body["session_token"], body["tenant"]["id"]), body
+
+
+def login(client: TestClient, email: str) -> dict[str, Any]:
+    body: dict[str, Any] = client.post(
+        "/v1/auth/login", json={"email": email, "password": PASSWORD}
+    ).json()
+    return body

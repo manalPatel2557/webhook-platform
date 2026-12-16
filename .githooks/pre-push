@@ -1,0 +1,19 @@
+#!/bin/sh
+# Before every push: the fast check in Docker (ruff, mypy, import contracts, openapi.json sync,
+# unit tests). CI runs the rest. Turn on once per clone: git config core.hooksPath .githooks
+# Skip once (for example docs only, Docker off): git push --no-verify
+root=$(git rev-parse --show-toplevel)
+if command -v powershell.exe >/dev/null 2>&1; then ps=powershell.exe
+elif command -v pwsh >/dev/null 2>&1; then ps=pwsh
+else
+  echo "pre-push: PowerShell not found, fast check skipped; CI will still run it." >&2
+  exit 0
+fi
+
+"$ps" -NoProfile -ExecutionPolicy Bypass -File "$root/scripts/verify-block.ps1" -Mode fast
+code=$?
+[ "$code" -eq 0 ] && exit 0
+# 1 a check failed, 2 a step was skipped (incomplete), 3 could not start (Docker off, busy)
+echo "pre-push: fast check exit $code, push stopped. Logs in .claude/scan-logs/." >&2
+echo "pre-push: fix it, or skip once with: git push --no-verify" >&2
+exit 1

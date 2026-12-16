@@ -56,13 +56,13 @@ _DELIVERIES = text(
     " FROM delivery_jobs WHERE message_id = :id ORDER BY created_at, id"
 )
 # One fixed query per list, so even a generic plan keys on the message or the endpoint index
-_ATTEMPT_ROWS = (
+# (fixed literals only, no `+`: the two differ only in their WHERE line; keep them in step)
+_MESSAGE_ATTEMPTS = text(
     "SELECT a.id, a.job_id, a.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
     " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt"
     " FROM delivery_attempts a"
     " JOIN delivery_jobs j ON j.tenant_id = a.tenant_id AND j.id = a.job_id"
-)
-_ATTEMPT_FILTERS = (
+    " WHERE j.message_id = :key"
     " AND (CAST(:status AS text) IS NULL"
     "  OR (:status = 'succeeded' AND a.finished_at IS NOT NULL AND a.error_class IS NULL)"
     "  OR (:status = 'failed' AND a.error_class IS NOT NULL))"
@@ -70,8 +70,19 @@ _ATTEMPT_FILTERS = (
     " AND (CAST(:at AS timestamptz) IS NULL OR (a.started_at, a.id) < (:at, :id))"
     " ORDER BY a.started_at DESC, a.id DESC LIMIT :limit"
 )
-_MESSAGE_ATTEMPTS = text(_ATTEMPT_ROWS + " WHERE j.message_id = :key" + _ATTEMPT_FILTERS)
-_ENDPOINT_ATTEMPTS = text(_ATTEMPT_ROWS + " WHERE a.endpoint_id = :key" + _ATTEMPT_FILTERS)
+_ENDPOINT_ATTEMPTS = text(
+    "SELECT a.id, a.job_id, a.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
+    " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt"
+    " FROM delivery_attempts a"
+    " JOIN delivery_jobs j ON j.tenant_id = a.tenant_id AND j.id = a.job_id"
+    " WHERE a.endpoint_id = :key"
+    " AND (CAST(:status AS text) IS NULL"
+    "  OR (:status = 'succeeded' AND a.finished_at IS NOT NULL AND a.error_class IS NULL)"
+    "  OR (:status = 'failed' AND a.error_class IS NOT NULL))"
+    " AND (CAST(:since AS timestamptz) IS NULL OR a.started_at >= :since)"
+    " AND (CAST(:at AS timestamptz) IS NULL OR (a.started_at, a.id) < (:at, :id))"
+    " ORDER BY a.started_at DESC, a.id DESC LIMIT :limit"
+)
 
 
 def _position(after: After) -> dict[str, Any]:

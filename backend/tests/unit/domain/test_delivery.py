@@ -75,3 +75,16 @@ def test_dead_after_ssrf_block_third_short_failure_or_tenth_attempt() -> None:
     assert _decide(Outcome(5, ErrorClass.SSRF_BLOCKED)).status is JobStatus.DEAD
     assert _decide(_http(404), attempt=3, short=2).status is JobStatus.DEAD
     assert _decide(Outcome(5, ErrorClass.CONNECT), attempt=10).status is JobStatus.DEAD
+
+
+def test_which_failures_count_for_the_breaker() -> None:
+    """FR-DEL-07: network, DNS, TLS, timeout and 5xx count; 429, 3xx, other 4xx do not."""
+    from webhooks.domain.delivery import counts_for_breaker
+    from webhooks.domain.retry_classes import ErrorClass as E
+
+    counting = [Outcome(1, e) for e in (E.DNS, E.CONNECT, E.TLS, E.TIMEOUT)]
+    counting += [Outcome(1, E.HTTP, 500), Outcome(1, E.HTTP, 503)]
+    neutral = [Outcome(1, E.HTTP, c) for c in (429, 404, 400)]
+    neutral += [Outcome(1, E.REDIRECT, 302), Outcome(1, E.SSRF_BLOCKED), Outcome(1, None, 200)]
+    assert all(counts_for_breaker(o) for o in counting)
+    assert not any(counts_for_breaker(o) for o in neutral)

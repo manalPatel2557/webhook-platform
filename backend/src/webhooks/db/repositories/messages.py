@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.core.ids import new_id
 from webhooks.domain.messages import Accepted, IdempotencyRecord
+from webhooks.domain.secrets import SealedSecret
 
 # A live key makes this return no row; an expired key is taken over in the same statement.
 # A concurrent request with the same key waits here on the primary key until the first commits.
@@ -71,20 +72,26 @@ class SqlIngestionRepository:
             ),
         )
 
-    async def add_message(self, application_id: str, accepted: Accepted, body: bytes) -> None:
+    async def add_message(
+        self, application_id: str, accepted: Accepted, body: bytes, sealed: SealedSecret | None
+    ) -> None:
         await self._conn.execute(
             text(
                 "INSERT INTO messages (tenant_id, id, application_id, event_type, body,"
-                " body_size, created_at) VALUES (current_setting('app.tenant_id'), :id, :app,"
-                " :event_type, :body, :size, :at)"
+                " body_size, created_at, body_nonce, body_wrapped_key, body_key_id)"
+                " VALUES (current_setting('app.tenant_id'), :id, :app, :event_type, :body,"
+                " :size, :at, :nonce, :wrapped, :key_id)"
             ),
             {
                 "id": accepted.id,
                 "app": application_id,
                 "event_type": accepted.event_type,
-                "body": body,
-                "size": len(body),
+                "body": sealed.ciphertext if sealed else body,
+                "size": len(body),  # the plaintext size (FR-LOG-06), sealed or not
                 "at": accepted.created_at,
+                "nonce": sealed.nonce if sealed else None,
+                "wrapped": sealed.wrapped_data_key if sealed else None,
+                "key_id": sealed.data_key_id if sealed else None,
             },
         )
 

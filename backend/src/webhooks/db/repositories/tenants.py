@@ -22,28 +22,46 @@ class SqlTenantRepository:
         row = (
             await self._conn.execute(
                 text(
-                    "SELECT id, name, status, response_capture, created_at"
+                    "SELECT id, name, status, response_capture, created_at, encrypt_payloads"
                     " FROM tenants WHERE id = :id"
                 ),
                 {"id": tenant_id},
             )
         ).first()
         return (
-            Tenant(row.id, row.name, row.status, row.response_capture, row.created_at)
+            Tenant(
+                row.id,
+                row.name,
+                row.status,
+                row.response_capture,
+                row.created_at,
+                row.encrypt_payloads,
+            )
             if row
             else None
         )
 
     async def update_settings(
-        self, tenant_id: str, *, name: str | None, response_capture: bool | None
+        self,
+        tenant_id: str,
+        *,
+        name: str | None,
+        response_capture: bool | None,
+        encrypt_payloads: bool | None = None,
     ) -> None:
         # COALESCE keeps a field unchanged when it was not sent
         await self._conn.execute(
             text(
                 "UPDATE tenants SET name = COALESCE(:name, name),"
-                " response_capture = COALESCE(:capture, response_capture) WHERE id = :id"
+                " response_capture = COALESCE(:capture, response_capture),"
+                " encrypt_payloads = COALESCE(:encrypt, encrypt_payloads) WHERE id = :id"
             ),
-            {"id": tenant_id, "name": name, "capture": response_capture},
+            {
+                "id": tenant_id,
+                "name": name,
+                "capture": response_capture,
+                "encrypt": encrypt_payloads,
+            },
         )
 
     async def request_deletion(self, tenant_id: str) -> datetime | None:

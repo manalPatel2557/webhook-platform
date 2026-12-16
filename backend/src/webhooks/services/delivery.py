@@ -5,6 +5,7 @@ while the HTTP request runs (FR-DEL-14). Every write after the claim is fenced b
 token, so a worker that lost its lease changes nothing: those calls return False or None.
 """
 
+import json
 import logging
 import random
 from collections.abc import Callable
@@ -16,19 +17,31 @@ from webhooks.core.errors import (
     TransientDatabaseError,
     UrlNotAllowedError,
 )
+from webhooks.core.ids import id_time
 from webhooks.domain.audit import AuditEvent
 from webhooks.domain.delivery import (
+    BREAKER_COOLDOWN,
+    BREAKER_THRESHOLD,
     DEFER_DELAY,
     ENDPOINT_DISABLED,
     AttemptMissingError,
     Lease,
     Outcome,
     Started,
+    counts_for_breaker,
     decide,
 )
-from webhooks.domain.ports import SecretCipher, Signer, Transport, UnitOfWork, UrlGuard
+from webhooks.domain.delivery_state import JobStatus
+from webhooks.domain.ports import (
+    DeliveryMetrics,
+    SecretCipher,
+    Signer,
+    Transport,
+    UnitOfWork,
+    UrlGuard,
+)
 from webhooks.domain.retry_classes import ErrorClass, RetryClassTable
-from webhooks.domain.secrets import context
+from webhooks.domain.secrets import body_context, context, headers_context
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +63,7 @@ class DeliveryService:
         sign: Signer,
         clock: Clock,
         jitter: Callable[[], float] = random.random,
+        metrics: DeliveryMetrics | None = None,
     ) -> None:
         self._uow = uow
         self._worker = worker_id
@@ -60,6 +74,7 @@ class DeliveryService:
         self._sign = sign
         self._clock = clock
         self._jitter = jitter
+        self._metrics = metrics
 
     async def deliver(self, lease: Lease) -> bool:
         """One attempt for a claimed job (C.7.8): True if its result was recorded.
@@ -71,11 +86,25 @@ class DeliveryService:
             versions = await repos.secrets.active_versions(lease.endpoint_id, self._clock.now())
         if target is None:
             return False  # the lease was lost before we began
-        url, body, capture = target
+        url, body, capture = target.url, target.body, target.response_capture
+        custom: dict[str, str] = {}
         try:
-            keys = [
-                await self._cipher.open(
-                    v.sealed, context(lease.tenant_id, lease.endpoint_id, v.version)
+            if target.sealed_body is not None:  # FR-SEC-05
+                body = await self._cipher.open(
+                    target.sealed_body, body_context(lease.tenant_id, lease.message_id)
+                )
+            if target.sealed_headers is not None:  # FR-END-08
+                custom = json.loads(
+                    await self._cipher.open(
+                        target.sealed_headers, headers_context(lease.tenant_id, lease.endpoint_id)
+                    )
+                )
+            opened = [
+                (
+                    v.scheme,
+                    await self._cipher.open(
+                        v.sealed, context(lease.tenant_id, lease.endpoint_id, v.version)
+                    ),
                 )
                 for v in versions
             ]
@@ -94,14 +123,36 @@ class DeliveryService:
         else:
             timestamp = int(self._clock.now().timestamp())  # refreshed on every retry
             headers = {
+                **custom,  # first, so the platform's own headers always win (FR-END-08)
                 "content-type": "application/json",
                 "user-agent": USER_AGENT,
                 "webhook-id": lease.message_id,
                 "webhook-timestamp": str(timestamp),
-                "webhook-signature": self._sign(lease.message_id, timestamp, body, keys),
+                "webhook-signature": self._sign(
+                    lease.message_id,
+                    timestamp,
+                    body,
+                    [k for scheme, k in opened if scheme == "v1"],
+                    ed25519_seeds=[k for scheme, k in opened if scheme == "v2a"],
+                    endpoint_id=lease.endpoint_id,
+                ),
             }
             outcome = await self._transport.post(url, addresses[0], headers, body, capture=capture)
+        if self._metrics is not None:
+            self._metrics.attempt(
+                outcome.error.value if outcome.error else None,
+                outcome.latency_ms / 1000 if outcome.latency_ms is not None else None,
+                started.started_at.timestamp() - id_time(lease.message_id),
+            )
         return await self.record(lease, started, outcome)
+
+    async def report_queue(self) -> None:
+        """Queue depth and breaker states for the metrics (NFR-OBS-01)."""
+        if self._metrics is None:
+            return
+        async with self._uow.begin() as repos:  # a lookup function: no tenant context
+            depth, breakers = await repos.jobs.queue_stats()
+        self._metrics.queue(depth, breakers)
 
     async def due_tenants(self, limit: int) -> list[str]:
         async with self._uow.begin() as repos:  # a lookup function: no tenant context needed
@@ -162,6 +213,12 @@ class DeliveryService:
                 return retried and await repos.jobs.attempt_finished(lease, started)
             if await repos.jobs.finish_attempt(lease, started, outcome) != 1:
                 raise AttemptMissingError("No open attempt for this lease.")  # rolls back
+            if decision.status is JobStatus.DEAD:
+                await repos.notices.fold(lease.endpoint_id, dead=1)  # FR-END-06
+            if counts_for_breaker(outcome):
+                await repos.endpoints.count_failure(
+                    lease.endpoint_id, BREAKER_THRESHOLD, BREAKER_COOLDOWN
+                )
             if outcome.error is None:
                 await repos.endpoints.record_success(lease.endpoint_id, started.started_at)
             elif decision.gate_pause is not None:
@@ -169,6 +226,7 @@ class DeliveryService:
             elif decision.gone:
                 await repos.endpoints.disable(lease.endpoint_id, GONE)
                 await repos.jobs.cancel_waiting([lease.endpoint_id], ENDPOINT_DISABLED)
+                await repos.notices.fold(lease.endpoint_id, disabled=True)  # FR-END-06
                 await repos.audit.append(
                     AuditEvent(
                         lease.tenant_id,

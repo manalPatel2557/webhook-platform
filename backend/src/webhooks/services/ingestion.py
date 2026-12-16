@@ -3,11 +3,16 @@
 One transaction claims the idempotency key, stores the message and creates one pending job
 per enabled endpoint whose filters match, so the 202 means all of it is committed. The body
 bytes are built once here and never rebuilt (DB-07).
+
+A registered schema (FR-APP-03) is checked against `data` before anything is written. A tenant
+with payload encryption on (FR-SEC-05) has the body sealed before the transaction opens, so
+no transaction waits on the key provider.
 """
 
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
     BadRequestError,
+    FieldError,
     IdempotencyConflictError,
     NotFoundError,
     PayloadTooLargeError,
@@ -17,14 +22,17 @@ from webhooks.core.ids import new_id
 from webhooks.domain.fingerprint import fingerprint
 from webhooks.domain.messages import IDEMPOTENCY_TTL, MAX_BODY_BYTES, Accepted
 from webhooks.domain.payload_envelope import build_envelope
-from webhooks.domain.ports import UnitOfWork
+from webhooks.domain.ports import SecretCipher, UnitOfWork
+from webhooks.domain.secrets import body_context
 from webhooks.domain.subscriptions import matches
+from webhooks.services.json_schema import schema_errors
 
 
 class IngestionService:
-    def __init__(self, uow: UnitOfWork, clock: Clock) -> None:
+    def __init__(self, uow: UnitOfWork, clock: Clock, cipher: SecretCipher) -> None:
         self._uow = uow
         self._clock = clock
+        self._cipher = cipher
 
     async def send(
         self,
@@ -42,16 +50,28 @@ class IngestionService:
             raise BadRequestError("Strings must be valid Unicode: no lone surrogates.") from None
         if len(body) > MAX_BODY_BYTES:
             raise PayloadTooLargeError(f"The envelope is above {MAX_BODY_BYTES} bytes.")
+        message_id, sealed = new_id("msg"), None
+        async with self._uow.begin(tenant_id=tenant_id) as repos:
+            tenant = await repos.tenants.get(tenant_id)
+        if tenant is not None and tenant.encrypt_payloads:
+            # shortcut: one data key per message (one provider wrap each); share a cached
+            # data key per tenant if the wrap shows up in the ingestion latency
+            sealed = await self._cipher.seal(body, body_context(tenant_id, message_id))
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app = await repos.applications.get(app_ref)
             if app is None:
                 raise NotFoundError("Application not found.")
-            if await repos.event_types.unknown([event_type]):
+            registered = await repos.event_types.get_active(event_type)
+            if registered is None:
                 raise UnknownEventTypeError(f"{event_type} is not a registered event type.")
+            if registered.schema is not None:
+                problems = schema_errors(registered.schema, data)
+                if problems:
+                    raise FieldError("The data does not match the event type's schema.", problems)
             # read before the claim: the stored answer includes the match count
             endpoints = await repos.endpoints.list_enabled(app.id)
             matched = [e.id for e in endpoints if any(matches(f, event_type) for f in e.filters)]
-            accepted = Accepted(new_id("msg"), event_type, now, len(matched))
+            accepted = Accepted(message_id, event_type, now, len(matched))
             if idempotency_key is not None:
                 digest = bytes.fromhex(fingerprint(app.id, event_type, data))
                 if not await repos.ingestion.claim_idempotency_key(
@@ -66,6 +86,6 @@ class IngestionService:
                             "This Idempotency-Key was used for a different message."
                         )
                     return record.response, True
-            await repos.ingestion.add_message(app.id, accepted, body)
+            await repos.ingestion.add_message(app.id, accepted, body, sealed)
             await repos.ingestion.add_jobs(accepted.id, matched, now)
         return accepted, False

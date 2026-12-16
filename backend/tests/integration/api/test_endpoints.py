@@ -343,3 +343,101 @@ def test_each_endpoint_gets_its_own_secret(client: TestClient, owner: Headers, a
         for _ in range(2)
     }
     assert len(secrets) == 2
+
+
+def _rotate(client: TestClient, headers: Headers, app: str, endpoint: str, **body: Any) -> Any:
+    return client.post(
+        f"/v1/apps/{app}/endpoints/{endpoint}/secret/rotate", json=body or None, headers=headers
+    )
+
+
+def test_rotation_keeps_the_old_secret_for_the_overlap(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    """FR-SEC-02: v2 is new and shown once; v1 stays valid for 24 hours; audited."""
+    endpoint = _create(client, owner, app_id).json()["id"]
+    rotated = _rotate(client, owner, app_id, endpoint)
+    assert rotated.status_code == 200, rotated.text
+    new = rotated.json()
+    assert (new["version"], new["scheme"], new["valid_until"]) == (2, "v1", None)
+    assert new["secret"].startswith("whsec_")
+    old, current = _reveal(client, owner, app_id, endpoint).json()["data"]
+    assert old["version"] == 1
+    assert old["valid_until"] is not None
+    assert current == new
+    signing = client.get(f"/v1/apps/{app_id}/endpoints/{endpoint}", headers=owner).json()
+    assert [s["version"] for s in signing["signing"]] == [1, 2]
+    assert _sql(
+        "SELECT 1 FROM audit_events WHERE action = 'secret.rotated' AND target_id = $1", endpoint
+    )
+
+
+def test_rotation_to_v2a_shows_only_the_public_key(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    """FR-SEC-07: whpk_ public key, the private key is never returned."""
+    endpoint = _create(client, owner, app_id).json()["id"]
+    new = _rotate(client, owner, app_id, endpoint, scheme="v2a").json()
+    assert new["scheme"] == "v2a"
+    assert new["secret"] is None
+    assert len(base64.b64decode(new["public_key"].removeprefix("whpk_"), validate=True)) == 32
+    revealed = _reveal(client, owner, app_id, endpoint).json()["data"]
+    assert [v["scheme"] for v in revealed] == ["v1", "v2a"]
+    assert revealed[1]["public_key"] == new["public_key"]
+    assert revealed[1]["secret"] is None
+    assert _rotate(client, owner, app_id, endpoint, scheme="v3").status_code == 422
+
+
+def test_rotation_needs_the_reveal_scope(client: TestClient, owner: Headers, app_id: str) -> None:
+    endpoint = _create(client, owner, app_id).json()["id"]
+    writer = bearer(
+        client.post(
+            "/v1/api-keys", json={"name": "w", "scopes": ["endpoints:write"]}, headers=owner
+        ).json()["key"]
+    )
+    assert _rotate(client, writer, app_id, endpoint).status_code == 403
+
+
+# ---------------------------------------- after V1.1: FR-DEL-08, FR-END-04, FR-END-07, FR-LOG-05
+
+
+def test_concurrency_and_rate_limit_are_set_and_changed(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    created = _create(client, owner, app_id).json()
+    assert (created["max_in_flight"], created["rate_limit"]) == (10, None)
+    path = f"/v1/apps/{app_id}/endpoints/{created['id']}"
+    changed = client.patch(path, json={"max_in_flight": 3, "rate_limit": 5}, headers=owner)
+    assert (changed.json()["max_in_flight"], changed.json()["rate_limit"]) == (3, 5)
+    kept = client.patch(path, json={"description": "x"}, headers=owner).json()
+    assert (kept["max_in_flight"], kept["rate_limit"]) == (3, 5)
+    cleared = client.patch(path, json={"rate_limit": None}, headers=owner).json()
+    assert cleared["rate_limit"] is None
+    assert _create(client, owner, app_id, max_in_flight=101).status_code == 422
+
+
+def test_the_operator_sets_the_endpoint_quota_per_application(
+    client: TestClient, owner: Headers, app_id: str
+) -> None:
+    _sql("UPDATE applications SET endpoint_quota = 1 WHERE id = $1", app_id)
+    assert _create(client, owner, app_id).status_code == 201
+    refused = _create(client, owner, app_id)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "quota_exceeded"
+
+
+def test_the_attempt_stream_sends_events(
+    client: TestClient, owner: Headers, app_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from webhooks.api.routes.v1 import attempts
+
+    monkeypatch.setattr(attempts, "STREAM_FOR", 0.05)
+    monkeypatch.setattr(attempts, "POLL", 0.01)
+    endpoint = _create(client, owner, app_id).json()["id"]
+    path = f"/v1/apps/{app_id}/endpoints/{endpoint}/attempts/stream"
+    response = client.get(path, headers=owner)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert ": keep-alive" in response.text
+    missing = client.get(f"/v1/apps/{app_id}/endpoints/ep_unknown/attempts/stream", headers=owner)
+    assert missing.status_code == 404

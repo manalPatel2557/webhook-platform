@@ -1,9 +1,11 @@
 """The delivery log: routes 28-31 (FR-LOG-01, FR-LOG-02, FR-LOG-06).
 
 Read-only. Every call first finds the application (404 if it is unknown or archived), and the
-message or endpoint inside it, so one application's IDs never reach another's log.
+message or endpoint inside it, so one application's IDs never reach another's log. A sealed
+body (FR-SEC-05) is opened after the transaction closes.
 """
 
+from dataclasses import replace
 from datetime import datetime
 
 from webhooks.core.errors import NotFoundError
@@ -14,12 +16,14 @@ from webhooks.domain.logs import (
     MessageFilter,
     MessageSummary,
 )
-from webhooks.domain.ports import After, Repositories, UnitOfWork
+from webhooks.domain.ports import After, Repositories, SecretCipher, UnitOfWork
+from webhooks.domain.secrets import body_context
 
 
 class LogService:
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: UnitOfWork, cipher: SecretCipher) -> None:
         self._uow = uow
+        self._cipher = cipher
 
     async def messages(
         self, tenant_id: str, app_ref: str, where: MessageFilter, limit: int, after: After
@@ -30,7 +34,11 @@ class LogService:
 
     async def message(self, tenant_id: str, app_ref: str, message_id: str) -> MessageDetail:
         async with self._uow.begin(tenant_id=tenant_id) as repos:
-            return await _message(repos, await _app_id(repos, app_ref), message_id)
+            found = await _message(repos, await _app_id(repos, app_ref), message_id)
+        if found.sealed is None:
+            return found
+        body = await self._cipher.open(found.sealed, body_context(tenant_id, found.summary.id))
+        return replace(found, body=body, sealed=None)
 
     async def message_attempts(
         self, tenant_id: str, app_ref: str, message_id: str, limit: int, after: After

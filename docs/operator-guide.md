@@ -161,21 +161,23 @@ sent before the replacement are not delivered to the new endpoint, and replay ca
 targets only the endpoints that originally got the message. Ask senders to send those messages
 again.
 
-## 3. Audit checkpoints (DR-13): not in V1.0
+## 3. Audit checkpoints (DR-13)
 
-DR-13 asks for the latest hash of each tenant's audit chain to be exported daily with the
-backup. The hash chain itself (FR-OPS-01) arrives in **V1.1**; V1.0 has none, so there is no
-hash to export and the backup exports none (decision recorded 2026-12-14; see `LEARNING.md`).
+From V1.1 every tenant's audit events form a hash chain (FR-OPS-01): each event stores the
+hash of the one before it, and `audit_chain_heads` holds the newest hash per tenant. Each
+backup run also writes `webhooks-<time>.audit-chain.tsv` (tenant, hex hash, time) beside the
+dump, locally and on the separate storage, and keeps the newest seven.
 
-What V1.0 does have: `audit_events` is append-only for the application roles: `webhook_app`
-and `webhook_worker` may only insert (and the API read), never update or delete. That does
-not bind the owner role or a database superuser. **A database superuser can change or delete
-audit entries without leaving a trace in V1.0.** The daily backups keep earlier copies of the
-table for seven days, which is the only way to notice such a change.
+**A database superuser can still rewrite a chain between two daily checkpoints** (risk R2): the
+chain proves order and completeness only against a checkpoint taken before the change. To check,
+run `python -m webhooks.cli.admin verify-audit` (FR-OPS-02, owner role): it recomputes every
+tenant's chain, prints the first altered event (or that events are missing from the end) and
+exits 1 if any chain is broken; then compare each checkpoint's exported hash with the chain.
+Events written in V1.0 have no hashes; the chain starts with the first V1.1 event.
 
-From V1.1, the backup will also export each tenant's chain head. A superuser will then still
-be able to rewrite a chain between two daily checkpoints, but not without the change showing
-against the exported heads (risk R2).
+The export reads `audit_chain_heads` as the owner role, which bypasses row-level security only
+while it is a superuser (the local image). Before making the owner a plain role, give the export
+a lookup function.
 
 ## 4. Public demo through the tunnel
 
@@ -184,9 +186,39 @@ prints a random `https://*.trycloudflare.com` address in its log
 (`docker compose logs tunnel`). No port on this machine is opened. The address changes on every
 restart.
 
-**Before you start it, know what it exposes.** V1.0 has open registration and no rate limits
-(FR-OPS-05 is V1.1). Anyone who finds the address can register, create endpoints pointing at any
+**Before you start it, know what it exposes.** Registration is open. From V1.1, requests are
+rate-limited per IP and per credential (FR-OPS-05; sign-in and registration 20 a minute per IP),
+which slows abuse but does not stop it. Anyone who finds the address can register, create endpoints pointing at any
 public HTTPS host and use the worker to send signed requests there, up to 50 endpoints per
 application. Run the tunnel only for a short demo, with known people, and stop it afterwards
 (`docker compose stop tunnel`). Never start it with `WEBHOOK_DEV_MODE=true` (plain-HTTP endpoints)
 or together with the benchmark overlay (`tools/load-tests/compose.bench.yml`).
+
+## 5. V1.1 services
+
+| Service | What to set | Notes |
+| --- | --- | --- |
+| Valkey (`valkey`) | nothing; the api reads `WEBHOOK_VALKEY_URL` | Rate-limit counters only, no volume. If it is down, requests are let through and a warning is logged (CR-15). Limits: `WEBHOOK_RATE_*_PER_MIN` in `.env` |
+| Mailpit (`mailpit`) | `WEBHOOK_SMTP_*` for a real server | Failure notices to owners and admins (FR-END-06), at most one per endpoint per hour. Development mail is at http://127.0.0.1:8025 |
+| OpenBao (`--profile openbao`) | `WEBHOOK_KEY_PROVIDER=openbao`, `WEBHOOK_OPENBAO_URL`, token file `WEBHOOK_OPENBAO_TOKEN_FILE` | The compose service is development mode (in memory, lost on restart). Enable the Transit engine and create the `webhooks` key once (commands in `.env.example`). Keep `WEBHOOK_MASTER_KEY_FILE` set so secrets wrapped by the local key stay readable. Unwrapped data keys are cached for 5 minutes |
+| Prometheus and Grafana (`--profile observability`) | `GRAFANA_ADMIN_PASSWORD` | Grafana on http://127.0.0.1:3001 with the "Webhook platform" dashboard. `/metrics` is never reachable through Caddy |
+| Dashboard (`dashboard`) | nothing | Served through Caddy at http://127.0.0.1:8000/. The customer portal is `/portal/`, reached only through a portal link |
+
+**Portal links** are bearer capabilities: whoever holds one within its 10 minutes gets a
+60-minute session for that application. Send a link only to the intended customer, over a
+channel you trust. `DELETE /v1/apps/{app}/portal-sessions` (or "End all portal sessions" in the
+dashboard) ends every session and unused link of the application at once.
+
+## 6. Operator settings after V1.1
+
+- **Endpoint quota (FR-END-07):** each application may have 50 endpoints; change it with
+  `python -m webhooks.cli.admin set-endpoint-quota TENANT_ID APP_ID QUOTA` (1-1000).
+- **Failing endpoints (FR-END-05):** the hourly maintenance pass disables an endpoint with no
+  success for 5 days and a failed attempt in the last day (`disabled_reason = failing`) and
+  emails the owners and admins. Re-enabling it is the tenant's choice.
+- **Worker bounds (FR-DEL-10):** a worker holds at most 100 sends and 16 MiB of bodies in
+  flight (`worker/dispatcher.py`).
+- **Configuration check (FR-OPS-06):** the API, worker and admin commands exit at start with
+  one line per missing or invalid `WEBHOOK_*` setting; values are never printed.
+- **Passkeys (FR-AUTH-02):** need `WEBHOOK_PUBLIC_URL` to be the address users open the
+  dashboard at (its host name is the WebAuthn RP ID; browsers allow `localhost` without HTTPS).

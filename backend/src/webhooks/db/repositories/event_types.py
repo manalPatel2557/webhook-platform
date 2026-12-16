@@ -1,6 +1,7 @@
 """Event types (FR-APP-02, DB-02). The name is the key, so an archived name stays taken."""
 
 import builtins
+import json
 from typing import Any
 
 from sqlalchemy import text
@@ -14,19 +15,23 @@ from webhooks.domain.ports import After
 
 # Fixed queries, chosen in code: SQL is never assembled from pieces (CLAUDE.md)
 _FIRST = text(
-    "SELECT name, description, archived_at, created_at FROM event_types"
+    "SELECT name, description, archived_at, created_at, schema FROM event_types"
     " WHERE (:all OR archived_at IS NULL)"
     " ORDER BY created_at DESC, name DESC LIMIT :limit"
 )
 _AFTER = text(
-    "SELECT name, description, archived_at, created_at FROM event_types"
+    "SELECT name, description, archived_at, created_at, schema FROM event_types"
     " WHERE (:all OR archived_at IS NULL) AND (created_at, name) < (:at, :name)"
     " ORDER BY created_at DESC, name DESC LIMIT :limit"
 )
 
 
+def _json(schema: dict[str, object] | None) -> str | None:
+    return None if schema is None else json.dumps(schema)
+
+
 def _event_type(row: Row[Any]) -> EventType:
-    return EventType(row.name, row.description, row.archived_at, row.created_at)
+    return EventType(row.name, row.description, row.archived_at, row.created_at, row.schema)
 
 
 class SqlEventTypeRepository:
@@ -37,13 +42,15 @@ class SqlEventTypeRepository:
         try:
             await self._conn.execute(
                 text(
-                    "INSERT INTO event_types (tenant_id, name, description, created_at)"
-                    " VALUES (current_setting('app.tenant_id'), :name, :description, :at)"
+                    "INSERT INTO event_types (tenant_id, name, description, created_at, schema)"
+                    " VALUES (current_setting('app.tenant_id'), :name, :description, :at,"
+                    " CAST(:schema AS jsonb))"
                 ),
                 {
                     "name": event_type.name,
                     "description": event_type.description,
                     "at": event_type.created_at,
+                    "schema": _json(event_type.schema),
                 },
             )
         except IntegrityError as exc:  # primary key (tenant_id, name)
@@ -61,15 +68,43 @@ class SqlEventTypeRepository:
             )
         return [_event_type(row) for row in result]
 
-    async def set_description(self, name: str, description: str | None) -> EventType | None:
+    async def update(
+        self,
+        name: str,
+        *,
+        description: str | None,
+        set_description: bool,
+        schema: dict[str, object] | None = None,
+        set_schema: bool = False,
+    ) -> EventType | None:
         row = (
             await self._conn.execute(
                 text(
-                    "UPDATE event_types SET description = :description"
+                    "UPDATE event_types SET"
+                    " description = CASE WHEN :set_desc THEN :description ELSE description END,"
+                    " schema = CASE WHEN :set_schema THEN CAST(:schema AS jsonb) ELSE schema END"
                     " WHERE name = :name AND archived_at IS NULL"
-                    " RETURNING name, description, archived_at, created_at"
+                    " RETURNING name, description, archived_at, created_at, schema"
                 ),
-                {"name": name, "description": description},
+                {
+                    "name": name,
+                    "description": description,
+                    "set_desc": set_description,
+                    "schema": _json(schema),
+                    "set_schema": set_schema,
+                },
+            )
+        ).first()
+        return _event_type(row) if row else None
+
+    async def get_active(self, name: str) -> EventType | None:
+        row = (
+            await self._conn.execute(
+                text(
+                    "SELECT name, description, archived_at, created_at, schema FROM event_types"
+                    " WHERE name = :name AND archived_at IS NULL"
+                ),
+                {"name": name},
             )
         ).first()
         return _event_type(row) if row else None

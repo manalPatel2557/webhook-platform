@@ -2,7 +2,7 @@
 
 A self-hostable, multi-tenant webhook delivery platform that sends events to customer endpoints reliably and securely, with tenant isolation, so one failing customer cannot slow down the rest.
 
-> **Status:** V1.0 feature-complete (milestones M1–M7). Release evidence: [`docs/release-checklist.md`](docs/release-checklist.md), [`docs/benchmarks.md`](docs/benchmarks.md).
+> **Status:** V1.0 feature-complete (milestones M1–M7). V1.1 (portal, dashboard, roles, refresh tokens, `v2a` signing, rotation, breaker, fair scheduling, bulk replay, notices, audit chain, metrics, rate limits, OpenBao) is written and **not yet verified**. Release evidence: [`docs/release-checklist.md`](docs/release-checklist.md), [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## What it does (V1.0)
 
@@ -40,6 +40,10 @@ uv venv -p 3.12 .venv && source .venv/bin/activate
 uv pip install -e ".[dev]"
 make check
 ```
+
+Before each push, a git hook runs the fast check (lint, types, import contracts, `openapi.json`,
+unit tests) in Docker. Turn it on once per clone with `git config core.hooksPath .githooks`; skip
+it once with `git push --no-verify`.
 
 ## Milestones
 

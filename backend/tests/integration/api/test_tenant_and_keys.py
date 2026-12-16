@@ -38,6 +38,7 @@ def test_owner_reads_and_changes_tenant_settings(client: TestClient, owner: dict
         "status": "active",
         "response_capture": False,
         "created_at": tenant["created_at"],
+        "encrypt_payloads": False,
     }
     changed = client.patch("/v1/tenant", json={"response_capture": True}, headers=_as(owner))
     assert changed.status_code == 200
@@ -75,7 +76,7 @@ def test_created_key_is_shown_once_and_listed_by_prefix(
     assert "key" not in listed["data"][0]
 
 
-@pytest.mark.parametrize("scopes", [[], ["messages:write", "root"], ["portal:write"]])
+@pytest.mark.parametrize("scopes", [[], ["messages:write", "root"], ["portal:read"]])
 def test_key_scopes_must_be_known(
     client: TestClient, owner: dict[str, str], scopes: list[str]
 ) -> None:

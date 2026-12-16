@@ -10,7 +10,23 @@ import secrets
 import time
 from typing import Literal
 
-Prefix = Literal["app", "ep", "msg", "job", "att", "key", "usr", "ten", "req"]  # req: C.8.1
+Prefix = Literal[
+    "app",
+    "ep",
+    "msg",
+    "job",
+    "att",
+    "key",
+    "usr",
+    "ten",
+    "req",
+    "inv",
+    "rpl",
+    "pl",
+    "ps",
+    "fam",
+    "pkc",
+]  # req: C.8.1; inv, rpl, pl, ps, fam: V1.1; pkc: passkey challenges
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I, L, O, U
 
@@ -19,3 +35,12 @@ def new_id(prefix: Prefix) -> str:
     value = (time.time_ns() // 1_000_000) << 80 | secrets.randbits(80)  # 48-bit ms + 80 random
     chars = [_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5)]
     return f"{prefix}_{''.join(chars)}"
+
+
+def id_time(value: str) -> float:
+    """Seconds since the epoch when the ID was made: its first 10 ULID characters (DB-01)."""
+    ulid = value.split("_", 1)[1]
+    number = 0
+    for char in ulid:
+        number = number * 32 + _CROCKFORD.index(char)
+    return (number >> 80) / 1000

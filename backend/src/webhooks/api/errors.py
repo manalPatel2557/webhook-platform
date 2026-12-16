@@ -40,6 +40,7 @@ STATUS = {
     "url_not_allowed": 422,
     "https_required": 422,
     "validation_failed": 422,
+    "rate_limited": 429,  # with Retry-After (FR-OPS-05)
     "internal_error": 500,
     "unavailable": 503,
 }

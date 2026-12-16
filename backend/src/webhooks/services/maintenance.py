@@ -5,11 +5,18 @@ tenant being deleted loses its rows batch by batch and, when none is left, its n
 other tenant loses expired idempotency records, messages and jobs past retention, and the
 soft-deleted endpoints and applications nothing refers to any more. Every batch commits on
 its own, so a pass never holds locks for long, and a crash loses at most one batch of work.
+
+It also disables failing endpoints (FR-END-05): no success for 5 days and a failed attempt in
+the last day, recorded with reason `failing`; their waiting jobs are cancelled (FR-END-09)
+and the owners are notified (FR-END-06).
+The open breaker already probes every minute while jobs wait, more often than once a day.
 """
 
 import logging
 
+from webhooks.domain.endpoints import FAILING
 from webhooks.domain.ports import UnitOfWork
+from webhooks.services.endpoints import disable_and_cancel
 
 log = logging.getLogger(__name__)
 
@@ -56,3 +63,10 @@ class MaintenanceService:
                 break
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             await repos.maintenance.remove_deleted_resources()
+        async with self._uow.begin(tenant_id=tenant_id) as repos:
+            failing = await repos.endpoints.disable_failing(FAILING)
+            await disable_and_cancel(repos, failing)
+            for endpoint_id in failing:
+                await repos.notices.fold(endpoint_id, disabled=True)  # FR-END-06
+        if failing:
+            log.info("Failing endpoints disabled", extra={"tenant_id": tenant_id})

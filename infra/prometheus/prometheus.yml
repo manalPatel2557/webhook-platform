@@ -1,0 +1,11 @@
+# FR-OPS-04: scrapes inside the Compose network only; caddy never forwards /metrics.
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: api
+    static_configs: [{targets: ["api:8000"]}]
+  - job_name: worker
+    dns_sd_configs:  # every scaled worker container
+      - names: [worker]
+        type: A
+        port: 9100

@@ -5,10 +5,12 @@ the network. The worker checks the URL again before every attempt (M4), which is
 a name that later rebinds to a private address.
 
 Every endpoint is created with signing secret version 1 (FR-SEC-01). Sealing and opening it
-happen outside the transaction, so no transaction waits on the key provider.
+happen outside the transaction, so no transaction waits on the key provider. Custom headers
+(FR-END-08) are sealed the same way, as one JSON object; only their names are shown.
 """
 
 import builtins
+import json
 import secrets
 
 from webhooks.core.clock import Clock
@@ -16,9 +18,25 @@ from webhooks.core.errors import NotFoundError, QuotaExceededError, UnknownEvent
 from webhooks.core.ids import new_id
 from webhooks.domain.accounts import Principal
 from webhooks.domain.audit import AuditEvent
-from webhooks.domain.endpoints import ENDPOINT_QUOTA, MANUAL, Endpoint
-from webhooks.domain.ports import After, Repositories, SecretCipher, UnitOfWork, UrlGuard
-from webhooks.domain.secrets import SECRET_BYTES, SecretVersion, SigningVersion, context
+from webhooks.domain.endpoints import MANUAL, MAX_IN_FLIGHT, Endpoint
+from webhooks.domain.ports import (
+    After,
+    KeyPairFactory,
+    Repositories,
+    SecretCipher,
+    UnitOfWork,
+    UrlGuard,
+)
+from webhooks.domain.secrets import (
+    ROTATION_OVERLAP,
+    SCHEMES,
+    SECRET_BYTES,
+    SealedSecret,
+    SecretVersion,
+    SigningVersion,
+    context,
+    headers_context,
+)
 
 CANCEL_REASON = "endpoint_disabled"  # FR-END-09
 
@@ -31,26 +49,42 @@ async def disable_and_cancel(repos: Repositories, endpoint_ids: list[str]) -> No
 
 class EndpointService:
     def __init__(
-        self, uow: UnitOfWork, guard: UrlGuard, cipher: SecretCipher, clock: Clock
+        self,
+        uow: UnitOfWork,
+        guard: UrlGuard,
+        cipher: SecretCipher,
+        clock: Clock,
+        keypair: KeyPairFactory | None = None,
     ) -> None:
         self._uow = uow
         self._guard = guard
         self._cipher = cipher
         self._clock = clock
+        self._keypair = keypair
 
     async def create(
-        self, tenant_id: str, app_ref: str, url: str, description: str | None, filters: list[str]
+        self,
+        tenant_id: str,
+        app_ref: str,
+        url: str,
+        description: str | None,
+        filters: list[str],
+        max_in_flight: int = MAX_IN_FLIGHT,
+        rate_limit: int | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Endpoint:
         await self._guard.check(url)
         now, endpoint_id = self._clock.now(), new_id("ep")
         sealed = await self._cipher.seal(
             secrets.token_bytes(SECRET_BYTES), context(tenant_id, endpoint_id, 1)
         )
+        sealed_headers = await self._seal_headers(tenant_id, endpoint_id, headers)
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app_id = await self._app_id(repos, app_ref)
             await self._known_types(repos, filters)
-            if await repos.endpoints.count_locked(app_id) >= ENDPOINT_QUOTA:
-                raise QuotaExceededError(f"An application can have {ENDPOINT_QUOTA} endpoints.")
+            count, quota = await repos.endpoints.count_locked(app_id)
+            if count >= quota:  # FR-END-07
+                raise QuotaExceededError(f"This application can have {quota} endpoints.")
             endpoint = Endpoint(
                 endpoint_id,
                 app_id,
@@ -65,8 +99,11 @@ class EndpointService:
                 now,
                 now,
                 [SigningVersion(1, "v1", None)],
+                max_in_flight,
+                rate_limit,
+                sorted(headers or {}),
             )
-            await repos.endpoints.add(endpoint)
+            await repos.endpoints.add(endpoint, sealed_headers)
             await repos.secrets.add_version(endpoint_id, SecretVersion(1, "v1", sealed, now, None))
         return endpoint
 
@@ -88,9 +125,18 @@ class EndpointService:
         description: str | None,
         set_description: bool,
         filters: builtins.list[str] | None,
+        max_in_flight: int | None = None,
+        rate_limit: int | None = None,
+        set_rate_limit: bool = False,
+        headers: dict[str, str] | None = None,
+        set_headers: bool = False,
     ) -> Endpoint:
+        """`set_headers` replaces all custom headers with `headers` (None removes them)."""
         if url is not None:
             await self._guard.check(url)  # a new URL is checked again (route 22)
+        sealed_headers = (
+            await self._seal_headers(tenant_id, endpoint_id, headers) if set_headers else None
+        )
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             endpoint = await self._get(repos, app_ref, endpoint_id)
             if filters is not None:
@@ -101,6 +147,11 @@ class EndpointService:
                 description=description,
                 set_description=set_description,
                 filters=filters,
+                max_in_flight=max_in_flight,
+                rate_limit=rate_limit,
+                set_rate_limit=set_rate_limit,
+                headers=sealed_headers,
+                header_names=sorted(headers or {}) if set_headers else None,
             )
             return await self._get(repos, app_ref, endpoint_id)
 
@@ -124,10 +175,60 @@ class EndpointService:
             await repos.endpoints.delete(endpoint.id)
             await disable_and_cancel(repos, [endpoint.id])
 
+    async def rotate(
+        self,
+        who: Principal,
+        app_ref: str,
+        endpoint_id: str,
+        scheme: str | None,
+        request_id: str | None,
+    ) -> tuple[SecretVersion, bytes]:
+        """New version v+1; older versions stay valid for the overlap (FR-SEC-02, UC-09).
+
+        `scheme` switches between v1 and v2a (FR-SEC-07); None keeps the newest version's.
+        Returns the new version with its secret (v1) or public key (v2a), shown once.
+        """
+        if scheme is not None and scheme not in SCHEMES:
+            raise ValueError("scheme must be v1 or v2a")
+        async with self._uow.begin(tenant_id=who.tenant_id) as repos:
+            endpoint = await self._get(repos, app_ref, endpoint_id)
+            current = await repos.secrets.active_versions(endpoint.id, self._clock.now())
+            version = await repos.secrets.latest_version(endpoint.id) + 1
+        scheme = scheme or (current[-1].scheme if current else "v1")
+        if scheme == "v2a":
+            if self._keypair is None:
+                raise RuntimeError("v2a needs a key-pair factory")
+            private, public = self._keypair()
+            shown: bytes = public
+        else:
+            private, public = secrets.token_bytes(SECRET_BYTES), None
+            shown = private
+        sealed = await self._cipher.seal(private, context(who.tenant_id, endpoint.id, version))
+        now = self._clock.now()
+        new = SecretVersion(version, scheme, sealed, now, None, public)
+        async with self._uow.begin(tenant_id=who.tenant_id) as repos:
+            await self._get(repos, app_ref, endpoint_id)  # still there
+            await repos.secrets.end_overlap(endpoint.id, now + ROTATION_OVERLAP)
+            await repos.secrets.add_version(endpoint.id, new)  # ConflictError on a race
+            await repos.audit.append(
+                AuditEvent(
+                    who.tenant_id,
+                    who.actor_type,
+                    who.actor_id,
+                    "secret.rotated",
+                    "endpoint",
+                    endpoint.id,
+                    request_id,
+                )
+            )
+        return new, shown
+
     async def reveal(
         self, who: Principal, app_ref: str, endpoint_id: str, request_id: str | None
     ) -> builtins.list[tuple[SecretVersion, bytes]]:
-        """Each active version with its secret (route 26). Audited, even if opening fails."""
+        """Each active version with its secret (route 26). Audited, even if opening fails.
+
+        A v2a version shows only its public key; the private key is never opened here."""
         async with self._uow.begin(tenant_id=who.tenant_id) as repos:
             endpoint = await self._get(repos, app_ref, endpoint_id)
             versions = await repos.secrets.active_versions(endpoint.id, self._clock.now())
@@ -143,9 +244,24 @@ class EndpointService:
                 )
             )
         return [
-            (v, await self._cipher.open(v.sealed, context(who.tenant_id, endpoint.id, v.version)))
+            (
+                v,
+                v.public_key
+                if v.public_key is not None
+                else await self._cipher.open(
+                    v.sealed, context(who.tenant_id, endpoint.id, v.version)
+                ),
+            )
             for v in versions
         ]
+
+    async def _seal_headers(
+        self, tenant_id: str, endpoint_id: str, headers: dict[str, str] | None
+    ) -> SealedSecret | None:
+        if not headers:
+            return None
+        plaintext = json.dumps(headers, sort_keys=True).encode()
+        return await self._cipher.seal(plaintext, headers_context(tenant_id, endpoint_id))
 
     @staticmethod
     async def _app_id(repos: Repositories, app_ref: str) -> str:

@@ -11,6 +11,7 @@ class TenantOut(BaseModel):
     status: str
     response_capture: bool  # FR-LOG-02: response excerpts are stored only when on
     created_at: Timestamp
+    encrypt_payloads: bool  # FR-SEC-05: new message bodies are stored sealed when on
 
 
 class TenantPatch(Request):
@@ -18,6 +19,7 @@ class TenantPatch(Request):
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     response_capture: bool | None = None
+    encrypt_payloads: bool | None = None  # applies to messages sent after the change
 
 
 class TenantDeletion(BaseModel):

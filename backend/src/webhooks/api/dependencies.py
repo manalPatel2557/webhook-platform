@@ -7,7 +7,7 @@ service open its transaction with that tenant (FR-AUTH-05).
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Cookie, Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from webhooks.api.pagination import Cursors
@@ -15,6 +15,7 @@ from webhooks.core.errors import BadRequestError, ForbiddenError, Unauthenticate
 from webhooks.domain.accounts import Principal, TenantMember
 from webhooks.domain.api_keys import KEY_PREFIX, allows
 from webhooks.services.auth import AuthService
+from webhooks.services.portal import PortalService
 
 _bearer = HTTPBearer(auto_error=False)  # our own 401 shape instead of FastAPI's
 
@@ -64,17 +65,41 @@ def cursors(request: Request) -> Cursors:
     return value
 
 
+def portal_service(request: Request) -> PortalService:
+    service: PortalService = request.app.state.portal
+    return service
+
+
+async def _portal_principal(request: Request, portal: PortalService, cookie: str) -> Principal:
+    """FR-POR-02, 03: the session's one application, and a CSRF token on every write."""
+    session = await portal.session(cookie)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        portal.check_csrf(session, request.headers.get("x-csrf-token"))
+    request.state.portal = True  # the middleware adds Referrer-Policy: no-referrer
+    return portal.principal(session, cookie, request.path_params.get("app"))
+
+
 def authorize(scope: str) -> Callable[..., Awaitable[Principal]]:
-    """A route dependency: an API key with `scope`, or a member's session with X-Tenant-Id."""
+    """A route dependency: an API key with `scope`, a member's session with X-Tenant-Id, or a
+    portal session cookie for the application in the path (FR-POR-02)."""
 
     async def principal(
-        token: Annotated[str, Depends(bearer_token)],
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
         auth: Annotated[AuthService, Depends(auth_service)],
+        portal: Annotated[PortalService, Depends(portal_service)],
         request: Request,
         x_tenant_id: Annotated[
             str | None, Header(description="With a user session: the tenant to act in")
         ] = None,
+        wh_portal: Annotated[str | None, Cookie(include_in_schema=False)] = None,
     ) -> Principal:
+        if credentials is None and wh_portal is not None:
+            found = await _portal_principal(request, portal, wh_portal)
+            request.state.tenant_id = found.tenant_id
+            if not allows(found.scopes, scope):
+                raise ForbiddenError(f"The portal cannot use {scope}.")
+            return found
+        token = bearer_token(credentials)
         if token.startswith(KEY_PREFIX):
             found = await auth.authenticate_key(token)  # the key fixes the tenant
         elif x_tenant_id is None:

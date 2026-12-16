@@ -30,6 +30,7 @@ def _out(tenant: Tenant) -> TenantOut:
         status=tenant.status,
         response_capture=tenant.response_capture,
         created_at=tenant.created_at,
+        encrypt_payloads=tenant.encrypt_payloads,
     )
 
 
@@ -40,7 +41,12 @@ async def get_tenant(member: Member, service: Service) -> TenantOut:
 
 @router.patch("")
 async def update_tenant(body: TenantPatch, member: Member, service: Service) -> TenantOut:
-    tenant = await service.update(member, name=body.name, response_capture=body.response_capture)
+    tenant = await service.update(
+        member,
+        name=body.name,
+        response_capture=body.response_capture,
+        encrypt_payloads=body.encrypt_payloads,
+    )
     return _out(tenant)
 
 

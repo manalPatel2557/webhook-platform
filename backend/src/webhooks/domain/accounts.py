@@ -4,8 +4,14 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-SESSION_LIFETIME = timedelta(hours=1)  # DB-14
+SESSION_LIFETIME = timedelta(minutes=15)  # access token (FR-AUTH-03; was 1 hour in V1.0)
 SESSION_PREFIX = "whs_"  # C.8.2: Authorization: Bearer whs_<token>
+REFRESH_LIFETIME = timedelta(days=30)  # each refresh token; every use rotates it (FR-AUTH-03)
+REFRESH_PREFIX = "whr_"
+INVITATION_LIFETIME = timedelta(days=7)  # FR-AUTH-04
+INVITATION_PREFIX = "whi_"
+ROLES = ("owner", "admin", "developer", "viewer")  # RB-1.3 section 6
+MANAGERS = frozenset({"owner", "admin"})  # may manage members and read the audit log
 
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
@@ -31,6 +37,7 @@ class Tenant:
     status: str
     response_capture: bool
     created_at: datetime
+    encrypt_payloads: bool = False  # FR-SEC-05: new message bodies are stored sealed
 
 
 @dataclass(frozen=True)
@@ -50,6 +57,24 @@ class Principal:
     actor_type: str  # user or api_key, as in audit_events
     actor_id: str
     scopes: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Invitation:
+    tenant_id: str
+    id: str
+    email: str
+    role: str
+    expires_at: datetime
+    accepted_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Member:
+    user_id: str
+    email: str
+    role: str
 
 
 @dataclass(frozen=True)

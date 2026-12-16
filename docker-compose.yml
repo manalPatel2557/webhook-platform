@@ -1,6 +1,9 @@
 # Local stack (design C.7.3): postgres, migrate, api, worker and partitions;
 # caddy in front of the api; cloudflared is opt-in (--profile tunnel). Start with: docker compose up -d --build
 # Backups (DR-11) are opt-in: docker compose --profile backup up -d (docs/operator-guide.md).
+# V1.1: valkey (rate limits), mailpit (notice emails, UI on 127.0.0.1:8025) and the dashboard
+# run by default; OpenBao (--profile openbao) and Prometheus with Grafana (--profile
+# observability) are opt-in.
 # The api is reached through caddy on http://127.0.0.1:8000.
 # shortcut: database URLs are built from the passwords, so passwords must be URL-safe
 # (letters, digits, - _ . ~); switch to separate host/user/password settings if that bites.
@@ -47,13 +50,74 @@ services:
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
       # uvicorn processes (CR-10); each pools up to 15 connections, PostgreSQL allows 100
       WEB_CONCURRENCY: ${WEBHOOK_API_PROCESSES:-4}
+      WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
+      WEBHOOK_OPENBAO_URL: ${WEBHOOK_OPENBAO_URL:-http://openbao:8200}
+      WEBHOOK_OPENBAO_TOKEN_FILE: /run/secrets/openbao_token
+      WEBHOOK_VALKEY_URL: redis://valkey:6379/0          # FR-OPS-05
+      WEBHOOK_PUBLIC_URL: ${WEBHOOK_PUBLIC_URL:-http://127.0.0.1:8000}  # portal links
+      FORWARDED_ALLOW_IPS: "*"   # only caddy reaches the api; it sets X-Forwarded-For
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics             # one /metrics for all processes
     secrets:
       - master_key
+      - openbao_token
     read_only: true
+    tmpfs: [/tmp/metrics]
     restart: unless-stopped
     depends_on:
       migrate:
         condition: service_completed_successfully
+      valkey:
+        condition: service_started
+
+  valkey:  # rate-limit counters only (FR-OPS-05, ADR-0004); nothing durable, so no volume
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
+              "--maxmemory-policy", "allkeys-lru"]
+    read_only: true
+    restart: unless-stopped
+
+  mailpit:  # development SMTP server for failure notices (FR-END-06); web UI on 127.0.0.1:8025
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+
+  dashboard:  # Next.js dashboard and customer portal pages (V1.1), served through caddy
+    build: ./dashboard
+    environment:
+      API_URL: http://api:8000
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    depends_on: [api]
+
+  openbao:  # FR-SEC-06 key provider, development mode only (in-memory, root token from .env)
+    image: openbao/openbao:2.4.1
+    profiles: ["openbao"]
+    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_DEV_TOKEN:-dev-only-token}
+    cap_add: [IPC_LOCK]
+    restart: unless-stopped
+
+  prometheus:  # FR-OPS-04, NFR-OBS-01: scrapes api:8000/metrics and worker:9100 inside the network
+    image: prom/prometheus:v3.7.3
+    profiles: ["observability"]
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    restart: unless-stopped
+
+  grafana:  # the NFR-OBS-01 dashboard, on 127.0.0.1:3001 (admin password from .env)
+    image: grafana/grafana:12.2.1
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    restart: unless-stopped
 
   caddy:  # front proxy: 270,336-byte body limit and HSTS (infra/caddy/Caddyfile, FR-ING-05)
     image: caddy:2.11-alpine
@@ -65,10 +129,10 @@ services:
     read_only: true
     tmpfs: ["/data:uid=1000,gid=1000", "/config:uid=1000,gid=1000"]
     restart: unless-stopped
-    depends_on: [api]
+    depends_on: [api, dashboard]
 
   tunnel:  # C-01, T25: dials out to Cloudflare, so no inbound port is opened; prints the public URL
-    # Exposes open registration with no rate limits (V1.0): short demos only, see operator guide §4.
+    # Exposes open registration (rate-limited per IP from V1.1): short demos only, operator guide §4.
     image: cloudflare/cloudflared:2026.12.0
     profiles: ["tunnel"]
     # shortcut: a quick tunnel (random trycloudflare.com URL, no account, new URL on restart);
@@ -86,8 +150,16 @@ services:
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
       WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}  # maintenance deletes older jobs
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
+      WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
+      WEBHOOK_OPENBAO_URL: ${WEBHOOK_OPENBAO_URL:-http://openbao:8200}
+      WEBHOOK_OPENBAO_TOKEN_FILE: /run/secrets/openbao_token
+      WEBHOOK_SMTP_HOST: ${WEBHOOK_SMTP_HOST:-mailpit}   # FR-END-06; Mailpit in development
+      WEBHOOK_SMTP_PORT: ${WEBHOOK_SMTP_PORT:-1025}
+      WEBHOOK_SMTP_STARTTLS: ${WEBHOOK_SMTP_STARTTLS:-false}
+      WEBHOOK_SMTP_FROM: ${WEBHOOK_SMTP_FROM:-webhooks@localhost}
     secrets:
       - master_key
+      - openbao_token
     read_only: true
     restart: unless-stopped
     stop_grace_period: 30s  # NFR-REL-04: sends in flight get 25 s after SIGTERM
@@ -152,6 +224,8 @@ services:
 secrets:
   master_key:  # FR-SEC-06: kept out of the image and the database; back it up separately (DR-14)
     file: ${WEBHOOK_MASTER_KEY_FILE:?set WEBHOOK_MASTER_KEY_FILE in .env}
+  openbao_token:  # read only when WEBHOOK_KEY_PROVIDER=openbao; any file will do otherwise
+    file: ${WEBHOOK_OPENBAO_TOKEN_FILE:-./.env.example}
 
 volumes:
   pgdata:

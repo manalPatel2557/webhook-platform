@@ -37,3 +37,27 @@ def test_id_timestamp_and_body_are_all_signed(msg_id: str, ts: int, body: bytes)
 def test_no_secret_is_an_error() -> None:
     with pytest.raises(ValueError, match="secret"):
         signature_header(_MSG_ID, _TS, _BODY, [])
+
+
+def test_v2a_verifies_with_the_public_key_over_the_hashed_content() -> None:
+    """FR-SEC-07: ed25519 over SHA-256 of `{endpoint}.{id}.{ts}.` + body."""
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from webhooks.security.signing import new_ed25519_key
+
+    seed, public = new_ed25519_key()
+    header = signature_header(_MSG_ID, _TS, _BODY, [_KEY], ed25519_seeds=[seed], endpoint_id="ep_1")
+    v1, v2a = header.split(" ")
+    assert v1 == _SIG
+    assert v2a.startswith("v2a,")
+    digest = hashlib.sha256(f"ep_1.{_MSG_ID}.{_TS}.".encode() + _BODY).digest()
+    Ed25519PublicKey.from_public_bytes(public).verify(base64.b64decode(v2a[4:]), digest)
+
+
+def test_v2a_alone_is_enough_to_sign() -> None:
+    from webhooks.security.signing import new_ed25519_key
+
+    seed, _ = new_ed25519_key()
+    assert signature_header(_MSG_ID, _TS, _BODY, [], ed25519_seeds=[seed]).startswith("v2a,")

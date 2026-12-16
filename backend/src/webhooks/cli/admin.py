@@ -2,11 +2,15 @@
 
     python -m webhooks.cli.admin maintain-partitions
     python -m webhooks.cli.admin check-secrets
+    python -m webhooks.cli.admin verify-audit
+    python -m webhooks.cli.admin set-endpoint-quota TENANT_ID APP_ID QUOTA
 
 Read WEBHOOK_OWNER_DATABASE_URL; maintain-partitions also WEBHOOK_RETENTION_DAYS (1-90,
 default 30, DR-08) and is safe to run any number of times. check-secrets (the restore test,
 DR-11, DR-14) also reads WEBHOOK_MASTER_KEY_FILE and exits 1 unless at least one secret
-opens and none fails.
+opens and none fails. verify-audit (FR-OPS-02) prints the first broken event of each tenant's
+audit chain and exits 1 if any is broken. set-endpoint-quota (FR-END-07) sets how many
+endpoints one application may have (1-1000, default 50).
 """
 
 import argparse
@@ -16,11 +20,13 @@ import sys
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from webhooks.core import config
 from webhooks.core.clock import SystemClock
 from webhooks.db.repositories.partitions import maintain_attempt_partitions
 from webhooks.db.session import SqlUnitOfWork
+from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
-from webhooks.security.key_provider.local import LocalKeyProvider
+from webhooks.services.audit import AuditService
 from webhooks.services.restore_check import RestoreCheckService
 
 DAYS_AHEAD = 7  # DB-19
@@ -41,7 +47,7 @@ async def _maintain_partitions() -> None:
 
 
 async def _check_secrets() -> int:
-    cipher = EnvelopeCipher(LocalKeyProvider.from_file(os.environ["WEBHOOK_MASTER_KEY_FILE"]))
+    cipher = EnvelopeCipher(key_provider.from_env())
     engine = create_async_engine(os.environ["WEBHOOK_OWNER_DATABASE_URL"])
     try:
         opened, failed = await RestoreCheckService(SqlUnitOfWork(engine), cipher).run()
@@ -53,13 +59,55 @@ async def _check_secrets() -> int:
     return 0 if opened and not failed else 1  # no secret at all proves nothing
 
 
+async def _verify_audit() -> int:
+    engine = create_async_engine(os.environ["WEBHOOK_OWNER_DATABASE_URL"])
+    try:
+        report = await AuditService(SqlUnitOfWork(engine)).verify()
+    finally:
+        await engine.dispose()
+    for tenant_id, broken in report:
+        if broken == 0:
+            print(tenant_id, "BROKEN: events missing from the end of the chain")
+        elif broken is not None:
+            print(tenant_id, "BROKEN at event", broken)
+        else:
+            print(tenant_id, "ok")
+    return 1 if any(broken is not None for _, broken in report) else 0
+
+
+async def _set_endpoint_quota(tenant_id: str, app_id: str, quota: int) -> int:
+    if not 1 <= quota <= 1000:
+        print("quota must be 1-1000")
+        return 2
+    engine = create_async_engine(os.environ["WEBHOOK_OWNER_DATABASE_URL"])
+    try:
+        async with SqlUnitOfWork(engine).begin(tenant_id=tenant_id) as repos:
+            found = await repos.applications.set_endpoint_quota(app_id, quota)
+    finally:
+        await engine.dispose()
+    print("quota set" if found else "no such application in that tenant")
+    return 0 if found else 1
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m webhooks.cli.admin")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("maintain-partitions", help="create and drop delivery_attempts partitions")
     commands.add_parser("check-secrets", help="restore test: open every secret with the master key")
-    if parser.parse_args(argv).command == "check-secrets":
+    commands.add_parser("verify-audit", help="verify every tenant's audit hash chain")
+    quota = commands.add_parser("set-endpoint-quota", help="endpoints allowed per application")
+    quota.add_argument("tenant_id")
+    quota.add_argument("app_id")
+    quota.add_argument("quota", type=int)
+    args = parser.parse_args(argv)
+    keys = config.key_settings() if args.command == "check-secrets" else []
+    config.check(["WEBHOOK_OWNER_DATABASE_URL", *keys])  # FR-OPS-06
+    if args.command == "check-secrets":
         sys.exit(asyncio.run(_check_secrets()))
+    if args.command == "verify-audit":
+        sys.exit(asyncio.run(_verify_audit()))
+    if args.command == "set-endpoint-quota":
+        sys.exit(asyncio.run(_set_endpoint_quota(args.tenant_id, args.app_id, args.quota)))
     asyncio.run(_maintain_partitions())
 
 

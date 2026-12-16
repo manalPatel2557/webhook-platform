@@ -13,6 +13,12 @@ from webhooks.core.ids import new_id
 from ..conftest import Seed, tenant
 
 _TENANT_TABLES = [
+    "invitations",  # V1.1 (migration 0008)
+    "audit_chain_heads",
+    "replay_tasks",
+    "portal_links",
+    "portal_sessions",
+    "notices",
     "memberships",
     "api_keys",
     "applications",
@@ -172,7 +178,7 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         " AS public_can_execute"
         " FROM pg_proc p WHERE p.prosecdef"
     )
-    assert len(rows) == 5
+    assert len(rows) == 14  # 5 from V1.0 (0002), 9 from V1.1 (0008)
     for row in rows:
         assert row["proconfig"] == ["search_path=pg_catalog, pg_temp"], row["name"]
         assert row["owner"] == "webhook_lookup", row["name"]
@@ -187,6 +193,15 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         ("SELECT lookup.revoke_session('\\x00'::bytea)", "app"),
         ("SELECT lookup.purge_sessions()", "worker"),
         ("SELECT * FROM lookup.due_tenants(1)", "worker"),
+        ("SELECT * FROM lookup.lookup_invitation('\\x00'::bytea)", "app"),
+        ("SELECT * FROM lookup.use_refresh_token('\\x00'::bytea)", "app"),
+        ("SELECT lookup.revoke_family('\\x00'::bytea)", "app"),
+        ("SELECT lookup.purge_refresh_tokens()", "worker"),
+        ("SELECT * FROM lookup.redeem_portal_link('\\x00'::bytea)", "app"),
+        ("SELECT * FROM lookup.lookup_portal_session('\\x00'::bytea)", "app"),
+        ("SELECT * FROM lookup.notice_recipients('ten_x')", "worker"),
+        ("SELECT * FROM lookup.chore_tenants()", "worker"),
+        ("SELECT * FROM lookup.queue_stats()", "worker"),
     ],
 )
 async def test_each_function_has_exactly_one_caller_role(

@@ -12,7 +12,11 @@ dependencies = [
     "argon2-cffi>=23.1",
     "cryptography>=43",
     "uvicorn>=0.32",
-    "httpx>=0.27",  # outbound webhooks, only in security/http_transport.py
+    "httpx>=0.27",  # outbound webhooks (security/http_transport.py) and OpenBao (security/)
+    "prometheus-client>=0.21",  # FR-OPS-04
+    "redis>=5.2",  # Valkey rate limits (FR-OPS-05); Valkey speaks the Redis protocol
+    "webauthn>=2.5",  # passkeys (FR-AUTH-02), only in security/webauthn.py
+    "jsonschema>=4.23",  # event type schemas (FR-APP-03), only in services/json_schema.py
 ]
 
 [project.optional-dependencies]
@@ -24,6 +28,7 @@ dev = [
     "mypy>=1.13",
     "import-linter>=2.1",
     "schemathesis>=4.0",  # API contract tests against openapi.json
+    "types-jsonschema>=4.23",  # mypy stubs; jsonschema ships none
 ]
 
 [build-system]
@@ -94,7 +99,7 @@ source_modules = ["webhooks.domain"]
 forbidden_modules = [
     "webhooks.services", "webhooks.db", "webhooks.security", "webhooks.integrations",
     "webhooks.observability", "webhooks.api", "webhooks.worker", "webhooks.cli",
-    "fastapi", "sqlalchemy", "httpx", "cryptography", "argon2", "pydantic",
+    "fastapi", "sqlalchemy", "httpx", "cryptography", "argon2", "pydantic", "webauthn",
 ]
 
 [[tool.importlinter.contracts]]
@@ -120,13 +125,13 @@ forbidden_modules = ["webhooks.db.repositories"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "Contained crypto: only security imports cryptography and argon2"
+name = "Contained crypto: only security imports cryptography, argon2 and webauthn"
 type = "forbidden"
 source_modules = [
     "webhooks.core", "webhooks.domain", "webhooks.services", "webhooks.db",
     "webhooks.integrations", "webhooks.observability", "webhooks.api", "webhooks.worker", "webhooks.cli",
 ]
-forbidden_modules = ["cryptography", "argon2"]
+forbidden_modules = ["cryptography", "argon2", "webauthn"]
 # entry points build security adapters (composition root); only direct imports are banned
 allow_indirect_imports = true
 

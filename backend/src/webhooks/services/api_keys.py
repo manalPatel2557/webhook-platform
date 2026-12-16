@@ -8,7 +8,7 @@ import hashlib
 import secrets
 
 from webhooks.core.clock import Clock
-from webhooks.core.errors import NotFoundError
+from webhooks.core.errors import ForbiddenError, NotFoundError
 from webhooks.core.ids import new_id
 from webhooks.domain.accounts import TenantMember
 from webhooks.domain.api_keys import ApiKey, format_key
@@ -25,6 +25,7 @@ class ApiKeyService:
         self, member: TenantMember, name: str, scopes: list[str], request_id: str | None
     ) -> tuple[ApiKey, str]:
         """Returns the key record and the full key, which is never shown again."""
+        _not_viewer(member)
         key = ApiKey(new_id("key"), name, scopes, self._clock.now(), None, None)
         secret = secrets.token_urlsafe(32)  # 256 bits (FR-KEY-01)
         async with self._uow.begin(tenant_id=member.tenant_id) as repos:
@@ -39,6 +40,7 @@ class ApiKeyService:
             return await repos.api_keys.list(limit, after)
 
     async def revoke(self, member: TenantMember, key_id: str, request_id: str | None) -> None:
+        _not_viewer(member)
         async with self._uow.begin(tenant_id=member.tenant_id) as repos:
             revoked = await repos.api_keys.revoke(key_id)
             if revoked is None:
@@ -53,3 +55,8 @@ class ApiKeyService:
         return AuditEvent(
             member.tenant_id, "user", member.user_id, action, "api_key", key_id, request_id
         )
+
+
+def _not_viewer(member: TenantMember) -> None:
+    if member.role == "viewer":  # RB-1.3 section 6 (FR-AUTH-04)
+        raise ForbiddenError("Viewers cannot create or revoke API keys.")

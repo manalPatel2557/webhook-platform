@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from webhooks.domain.secrets import SealedSecret
+
 MessageStatus = Literal["pending", "failed", "succeeded", "no_endpoints"]
 AttemptStatus = Literal["succeeded", "failed"]  # an attempt still running matches neither
 
@@ -49,6 +51,7 @@ class MessageDetail:
     summary: MessageSummary
     body: bytes  # the stored bytes, shown as they were delivered (DB-07)
     deliveries: list[Delivery]
+    sealed: SealedSecret | None = None  # FR-SEC-05: `body` is the ciphertext until opened
 
 
 @dataclass(frozen=True)
@@ -64,3 +67,19 @@ class Attempt:
     latency_ms: int | None
     error_class: str | None
     response_excerpt: str | None
+
+
+REPLAY_STATUSES = ("dead", "cancelled")  # what a bulk replay may resend (FR-LOG-04)
+REPLAY_PAGE = 500  # jobs per page of a bulk replay
+
+
+@dataclass(frozen=True)
+class ReplayTask:
+    id: str
+    endpoint_id: str
+    since: datetime
+    statuses: list[str]
+    status: str  # pending, running, done or failed
+    replayed: int
+    created_at: datetime
+    finished_at: datetime | None

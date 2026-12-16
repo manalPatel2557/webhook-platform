@@ -6,10 +6,13 @@ sealed: AES-256-GCM under a data key that the key provider wraps.
 
 import base64
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 SECRET_BYTES = 32
 PREFIX = "whsec_"
+PUBLIC_PREFIX = "whpk_"  # v2a public key (FR-SEC-07)
+SCHEMES = ("v1", "v2a")
+ROTATION_OVERLAP = timedelta(hours=24)  # FR-SEC-02
 
 
 @dataclass(frozen=True)
@@ -23,10 +26,11 @@ class SealedSecret:
 @dataclass(frozen=True)
 class SecretVersion:
     version: int
-    scheme: str  # v1 (HMAC); v2a (ed25519) comes in V1.1
+    scheme: str  # v1: sealed HMAC secret; v2a: sealed ed25519 private seed
     sealed: SealedSecret
     valid_from: datetime
     valid_until: datetime | None
+    public_key: bytes | None = None  # v2a only
 
 
 @dataclass(frozen=True)
@@ -43,5 +47,19 @@ def context(tenant_id: str, endpoint_id: str, version: int) -> bytes:
     return f"{tenant_id}/{endpoint_id}/{version}".encode()
 
 
+def headers_context(tenant_id: str, endpoint_id: str) -> bytes:
+    """Associated data of an endpoint's sealed custom headers (FR-END-08)."""
+    return f"{tenant_id}/{endpoint_id}/headers".encode()
+
+
+def body_context(tenant_id: str, message_id: str) -> bytes:
+    """Associated data of a sealed message body (FR-SEC-05)."""
+    return f"{tenant_id}/{message_id}/body".encode()
+
+
 def format_secret(secret: bytes) -> str:
     return PREFIX + base64.b64encode(secret).decode()
+
+
+def format_public_key(public_key: bytes) -> str:
+    return PUBLIC_PREFIX + base64.b64encode(public_key).decode()

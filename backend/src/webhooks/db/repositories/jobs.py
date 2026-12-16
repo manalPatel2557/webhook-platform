@@ -13,8 +13,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.core.ids import new_id
-from webhooks.domain.delivery import LEASE, Decision, Lease, Outcome, Started
+from webhooks.domain.delivery import LEASE, Decision, DeliveryInput, Lease, Outcome, Started
 from webhooks.domain.delivery_state import TERMINAL_STATUSES
+from webhooks.domain.secrets import SealedSecret
 
 # CLAIM 1: lock the endpoints this claim may touch, least recently claimed first; skip any
 # another worker holds. `claimable` is false for endpoints that only have leases to settle.
@@ -59,16 +60,28 @@ _SETTLE = text(
 )
 
 # CLAIM 3: lease up to the free slots of each claimable endpoint (1 while its gate is
-# closed), close the attempts of taken-over leases, and move every locked endpoint to the
-# back of the rotation (DB-13).
+# closed or its breaker is not closed: the half-open probe, FR-DEL-07; with a rate limit, no
+# more than its per-second budget less what started or was leased in the last second, FR-END-04;
+# shortcut: a job leased and started within the same second counts twice, so the limit errs
+# low, never high; a token bucket would be exact), close the attempts of
+# taken-over leases, and move every locked endpoint to the back of the rotation (DB-13).
 _LEASE = text(
     "WITH budget AS ("
     " SELECT e.tenant_id, e.id AS endpoint_id,"
     " LEAST(:per_endpoint_cap,"
-    "   CASE WHEN e.gate_closed_at IS NOT NULL THEN 1 ELSE e.max_in_flight END"
+    "   CASE WHEN e.gate_closed_at IS NOT NULL OR e.breaker_state <> 'closed' THEN 1"
+    "   ELSE e.max_in_flight END"
     "   - (SELECT count(*) FROM delivery_jobs l"
     "      WHERE l.tenant_id = e.tenant_id AND l.endpoint_id = e.id"
-    "      AND l.status = 'in_flight' AND l.lease_until >= now())) AS slots"
+    "      AND l.status = 'in_flight' AND l.lease_until >= now()),"
+    "   COALESCE(e.rate_limit"
+    "   - (SELECT count(*) FROM delivery_attempts r"
+    "      WHERE r.tenant_id = e.tenant_id AND r.endpoint_id = e.id"
+    "      AND r.started_at > now() - interval '1 second')"
+    "   - (SELECT count(*) FROM delivery_jobs n"
+    "      WHERE n.tenant_id = e.tenant_id AND n.endpoint_id = e.id"
+    "      AND n.status = 'in_flight' AND n.updated_at > now() - interval '1 second'),"
+    "   :per_endpoint_cap)) AS slots"
     " FROM endpoints e WHERE e.tenant_id = current_setting('app.tenant_id')"
     " AND e.id = ANY(CAST(:claimable AS text[]))),"
     " picked AS ("
@@ -91,11 +104,14 @@ _LEASE = text(
     " FROM leased l WHERE a.tenant_id = current_setting('app.tenant_id') AND a.job_id = l.id"
     " AND a.fencing_token = l.old_token AND a.finished_at IS NULL),"
     " touched AS ("
-    " UPDATE endpoints e SET last_claimed_at = now()"
+    " UPDATE endpoints e SET last_claimed_at = now(),"
+    " breaker_state = CASE WHEN e.breaker_state = 'open' AND e.breaker_open_until <= now()"
+    "   THEN 'half_open' ELSE e.breaker_state END"
     " WHERE e.tenant_id = current_setting('app.tenant_id')"
     " AND e.id = ANY(CAST(:locked AS text[])))"
-    " SELECT id, message_id, endpoint_id, fencing_token, attempt_count, short_failures"
-    " FROM leased"
+    " SELECT l.id, l.message_id, l.endpoint_id, l.fencing_token, l.attempt_count,"
+    " l.short_failures, m.body_size FROM leased l JOIN messages m"
+    " ON m.tenant_id = current_setting('app.tenant_id') AND m.id = l.message_id"
 )
 
 
@@ -121,6 +137,14 @@ class SqlJobRepository:
             text("SELECT tenant_id FROM lookup.due_tenants(:limit)"), {"limit": limit}
         )
         return list(result.scalars())
+
+    async def queue_stats(self) -> tuple[dict[str, int], dict[str, int]]:
+        result = await self._conn.execute(text("SELECT kind, name, n FROM lookup.queue_stats()"))
+        depth: dict[str, int] = {}
+        breakers: dict[str, int] = {}
+        for row in result:
+            (depth if row.kind == "job" else breakers)[row.name] = row.n
+        return depth, breakers
 
     async def claim(
         self, tenant_id: str, worker_id: str, max_endpoints: int, per_endpoint_cap: int
@@ -150,6 +174,7 @@ class SqlJobRepository:
                 r.fencing_token,
                 r.attempt_count,
                 r.short_failures,
+                r.body_size,
             )
             for r in leased
         ]
@@ -184,11 +209,13 @@ class SqlJobRepository:
         )
         return Started(count, started_at)
 
-    async def delivery_input(self, lease: Lease) -> tuple[str, bytes, bool] | None:
+    async def delivery_input(self, lease: Lease) -> DeliveryInput | None:
         row = (
             await self._conn.execute(
                 text(
-                    "SELECT e.url, m.body, t.response_capture FROM delivery_jobs j"
+                    "SELECT e.url, m.body, t.response_capture, m.body_nonce, m.body_wrapped_key,"
+                    " m.body_key_id, e.headers_ciphertext, e.headers_nonce,"
+                    " e.headers_wrapped_key, e.headers_key_id FROM delivery_jobs j"
                     " JOIN endpoints e ON e.tenant_id = j.tenant_id AND e.id = j.endpoint_id"
                     " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
                     " JOIN tenants t ON t.id = j.tenant_id"
@@ -197,7 +224,25 @@ class SqlJobRepository:
                 {"job": lease.job_id, "token": lease.token},
             )
         ).first()
-        return None if row is None else (row.url, bytes(row.body), row.response_capture)
+        if row is None:
+            return None
+        body = bytes(row.body)
+        return DeliveryInput(
+            row.url,
+            body,
+            row.response_capture,
+            SealedSecret(body, row.body_nonce, row.body_wrapped_key, row.body_key_id)
+            if row.body_nonce is not None
+            else None,
+            SealedSecret(
+                row.headers_ciphertext,
+                row.headers_nonce,
+                row.headers_wrapped_key,
+                row.headers_key_id,
+            )
+            if row.headers_ciphertext is not None
+            else None,
+        )
 
     async def originals(self, message_id: str) -> dict[str, str]:
         result = await self._conn.execute(

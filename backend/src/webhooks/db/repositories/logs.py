@@ -21,6 +21,7 @@ from webhooks.domain.logs import (
     MessageSummary,
 )
 from webhooks.domain.ports import After
+from webhooks.domain.secrets import SealedSecret
 
 _MESSAGES = text(
     "SELECT m.id, m.event_type, m.created_at, m.body_size, s.status FROM messages m"
@@ -39,7 +40,8 @@ _MESSAGES = text(
     " ORDER BY m.created_at DESC, m.id DESC LIMIT :limit"
 )
 _MESSAGE = text(
-    "SELECT m.id, m.event_type, m.created_at, m.body_size, s.status, m.body FROM messages m"
+    "SELECT m.id, m.event_type, m.created_at, m.body_size, s.status, m.body, m.body_nonce,"
+    " m.body_wrapped_key, m.body_key_id FROM messages m"
     " CROSS JOIN LATERAL (SELECT CASE"
     " WHEN count(*) = 0 THEN 'no_endpoints'"
     " WHEN bool_or(j.status IN ('pending', 'retrying', 'in_flight')) THEN 'pending'"
@@ -106,9 +108,10 @@ class SqlLogRepository:
         if row is None:
             return None
         deliveries = await self._conn.execute(_DELIVERIES, {"id": message_id})
+        body = bytes(row.body)
         return MessageDetail(
             MessageSummary(row.id, row.event_type, row.created_at, row.body_size, row.status),
-            bytes(row.body),
+            body,
             [
                 Delivery(
                     d.endpoint_id,
@@ -120,6 +123,9 @@ class SqlLogRepository:
                 )
                 for d in deliveries
             ],
+            SealedSecret(body, row.body_nonce, row.body_wrapped_key, row.body_key_id)
+            if row.body_nonce is not None
+            else None,
         )
 
     async def list_attempts(

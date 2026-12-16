@@ -1,8 +1,8 @@
 name: Contract
 
 # NFR-COMP-01 gate: v1 signatures from security/signing.py verify with the official Standard
-# Webhooks libraries for Python, JavaScript and Go (all pinned at 1.4.2). v2a arrives in V1.1
-# (FR-SEC-07) with its spec-based verifiers in tools/contract/.
+# Webhooks libraries for Python, JavaScript and Go (all pinned at 1.4.2). v2a (FR-SEC-07) has no
+# official verifier, so it is checked by verifiers written from the spec (verify_v2a.*).
 on:
   push:
     branches: [main]
@@ -37,3 +37,9 @@ jobs:
         run: >-
           docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" golang:1.25
           sh -c 'cp -r /c /g && cd /g && go run . /f/fixtures.json'
+      - name: v2a fixtures and spec-based verifiers (FR-SEC-07)
+        run: |
+          python tests/contract/generate_v2a.py > "$RUNNER_TEMP/fixtures_v2a.json"
+          python tests/contract/verify_v2a.py "$RUNNER_TEMP/fixtures_v2a.json"
+          docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" node:22-slim \
+            node /c/verify_v2a.mjs /f/fixtures_v2a.json

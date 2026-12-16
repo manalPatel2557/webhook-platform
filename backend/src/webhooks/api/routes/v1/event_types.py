@@ -37,6 +37,7 @@ def _out(event_type: EventType) -> EventTypeOut:
         description=event_type.description,
         archived_at=event_type.archived_at,
         created_at=event_type.created_at,
+        schema_=event_type.schema,
     )
 
 
@@ -44,7 +45,7 @@ def _out(event_type: EventType) -> EventTypeOut:
 async def create_event_type(
     body: EventTypeCreate, response: Response, who: Writer, service: Service
 ) -> EventTypeOut:
-    created = await service.create(who.tenant_id, body.name, body.description)
+    created = await service.create(who.tenant_id, body.name, body.description, body.schema_)
     response.headers["Location"] = f"/v1/event-types/{created.name}"
     return _out(created)
 
@@ -70,7 +71,16 @@ async def list_event_types(
 async def update_event_type(
     name: str, body: EventTypePatch, who: Writer, service: Service
 ) -> EventTypeOut:
-    return _out(await service.describe(who.tenant_id, name, body.description))
+    sent = body.model_fields_set
+    updated = await service.update(
+        who.tenant_id,
+        name,
+        description=body.description,
+        set_description="description" in sent,
+        schema=body.schema_,
+        set_schema="schema_" in sent,
+    )
+    return _out(updated)
 
 
 @router.delete("/{name}", status_code=204)

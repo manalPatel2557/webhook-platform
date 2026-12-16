@@ -12,6 +12,7 @@ from webhooks.core.errors import WebhookError
 from webhooks.domain.delivery_state import JobStatus, ensure_transition
 from webhooks.domain.retry_classes import ErrorClass, RetryClass, RetryClassTable
 from webhooks.domain.retry_policy import decide_after_failure, gate_pause, parse_retry_after
+from webhooks.domain.secrets import SealedSecret
 
 LEASE = timedelta(seconds=60)  # renewed every 20 s while the request runs
 DEFER_DELAY = timedelta(seconds=30)  # key provider down (T4)
@@ -36,6 +37,19 @@ class Lease:
     token: int
     attempt_count: int  # authorized attempts before this one
     short_failures: int
+    size: int = 0  # body bytes, for the worker's byte bound (FR-DEL-10)
+
+
+@dataclass(frozen=True)
+class DeliveryInput:
+    """What one attempt sends. A sealed body or headers are opened by the worker outside any
+    transaction (FR-SEC-05, FR-END-08)."""
+
+    url: str
+    body: bytes  # the stored bytes; the ciphertext when `sealed_body` is set
+    response_capture: bool
+    sealed_body: SealedSecret | None = None
+    sealed_headers: SealedSecret | None = None
 
 
 @dataclass(frozen=True)
@@ -119,3 +133,19 @@ def decide(
             )
     ensure_transition(JobStatus.IN_FLIGHT, decision.status)
     return decision
+
+
+# FR-DEL-07: the circuit breaker on each endpoint
+BREAKER_THRESHOLD = 10  # consecutive counting failures that open it
+BREAKER_COOLDOWN = timedelta(seconds=60)  # open, then half-open with exactly one probe
+_BREAKER_ERRORS = frozenset(
+    {ErrorClass.DNS, ErrorClass.CONNECT, ErrorClass.TLS, ErrorClass.TIMEOUT}
+)
+
+
+def counts_for_breaker(outcome: Outcome) -> bool:
+    """Network, DNS, TLS and timeout errors and 5xx count; 429, 3xx, other 4xx and SSRF refusals
+    neither count nor reset the streak; a success resets it (handled by the caller)."""
+    if outcome.error in _BREAKER_ERRORS:
+        return True
+    return outcome.error is ErrorClass.HTTP and (outcome.status_code or 0) >= 500

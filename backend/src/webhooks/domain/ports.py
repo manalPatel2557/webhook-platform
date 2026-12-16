@@ -9,13 +9,13 @@ import builtins
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
-from webhooks.domain.accounts import Membership, StoredSession, Tenant, User
+from webhooks.domain.accounts import Invitation, Member, Membership, StoredSession, Tenant, User
 from webhooks.domain.api_keys import ApiKey, StoredApiKey
 from webhooks.domain.applications import Application
-from webhooks.domain.audit import AuditEvent
-from webhooks.domain.delivery import Decision, Lease, Outcome, Started
+from webhooks.domain.audit import AuditEvent, StoredAuditEvent
+from webhooks.domain.delivery import Decision, DeliveryInput, Lease, Outcome, Started
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
 from webhooks.domain.logs import (
@@ -24,8 +24,11 @@ from webhooks.domain.logs import (
     MessageDetail,
     MessageFilter,
     MessageSummary,
+    ReplayTask,
 )
 from webhooks.domain.messages import Accepted, IdempotencyRecord
+from webhooks.domain.notices import Notice
+from webhooks.domain.portal import PortalSession
 from webhooks.domain.secrets import SealedSecret, SecretVersion
 
 
@@ -41,7 +44,12 @@ class TenantRepository(Protocol):
     async def get(self, tenant_id: str) -> Tenant | None: ...
 
     async def update_settings(
-        self, tenant_id: str, *, name: str | None, response_capture: bool | None
+        self,
+        tenant_id: str,
+        *,
+        name: str | None,
+        response_capture: bool | None,
+        encrypt_payloads: bool | None = None,
     ) -> None:
         """Change only the fields given (not None)."""
         ...
@@ -70,7 +78,18 @@ class MembershipRepository(Protocol):
 
 
 class SessionRepository(Protocol):
-    async def add(self, user_id: str, token_hash: bytes, expires_at: datetime) -> None: ...
+    async def add(
+        self, user_id: str, token_hash: bytes, expires_at: datetime, family_id: str | None = None
+    ) -> None: ...
+
+    async def add_refresh(
+        self, user_id: str, family_id: str, token_hash: bytes, expires_at: datetime
+    ) -> None: ...
+
+    async def use_refresh(self, token_hash: bytes) -> tuple[str, str, str] | None:
+        """(user, family, 'ok' or 'reused'); a reuse has revoked the whole family. None if
+        the token is unknown or expired (FR-AUTH-03)."""
+        ...
 
     async def lookup(self, token_hash: bytes) -> StoredSession | None: ...
 
@@ -128,6 +147,10 @@ class ApplicationRepository(Protocol):
 
     async def archive(self, app_id: str) -> None: ...
 
+    async def set_endpoint_quota(self, app_id: str, quota: int) -> bool:
+        """FR-END-07, operator only; False if the application does not exist."""
+        ...
+
 
 class EventTypeRepository(Protocol):
     async def add(self, event_type: EventType) -> None:
@@ -136,8 +159,20 @@ class EventTypeRepository(Protocol):
 
     async def list(self, limit: int, after: After, include_archived: bool) -> list[EventType]: ...
 
-    async def set_description(self, name: str, description: str | None) -> EventType | None:
+    async def update(
+        self,
+        name: str,
+        *,
+        description: str | None,
+        set_description: bool,
+        schema: dict[str, object] | None = None,
+        set_schema: bool = False,
+    ) -> EventType | None:
         """The updated type, or None if there is no unarchived type of that name."""
+        ...
+
+    async def get_active(self, name: str) -> EventType | None:
+        """The registered, unarchived type of that name, with its schema (FR-APP-03)."""
         ...
 
     async def archive(self, name: str) -> bool:
@@ -152,15 +187,15 @@ class EventTypeRepository(Protocol):
 class EndpointRepository(Protocol):
     """Deleted endpoints are invisible to every method except the bulk disable."""
 
-    async def add(self, endpoint: Endpoint) -> None: ...
+    async def add(self, endpoint: Endpoint, headers: SealedSecret | None = None) -> None: ...
 
     async def disable_every(self, reason: str) -> builtins.list[str]:
         """Every enabled endpoint of the tenant in context; their IDs (DB-17)."""
         ...
 
-    async def count_locked(self, application_id: str) -> int:
-        """Non-deleted endpoints of the application, holding its row lock until commit so two
-        creations cannot both pass the quota."""
+    async def count_locked(self, application_id: str) -> tuple[int, int]:
+        """Non-deleted endpoints of the application and its quota (FR-END-07), holding its row
+        lock until commit so two creations cannot both pass the quota."""
         ...
 
     async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None: ...
@@ -175,8 +210,19 @@ class EndpointRepository(Protocol):
         description: str | None,
         set_description: bool,
         filters: builtins.list[str] | None,
+        max_in_flight: int | None = None,
+        rate_limit: int | None = None,
+        set_rate_limit: bool = False,
+        headers: SealedSecret | None = None,
+        header_names: builtins.list[str] | None = None,
     ) -> None:
-        """Change what is given; `filters` replaces the whole list."""
+        """Change what is given; `filters` replaces the whole list. `header_names` not None
+        replaces the custom headers with `headers` (None and [] remove them, FR-END-08)."""
+        ...
+
+    async def disable_failing(self, reason: str) -> builtins.list[str]:
+        """FR-END-05: disable endpoints with no success for 5 days and a failure in the last
+        day; returns their IDs."""
         ...
 
     async def enable(self, endpoint_id: str) -> None:
@@ -205,6 +251,10 @@ class EndpointRepository(Protocol):
 
     async def close_gate(self, endpoint_id: str, pause: timedelta) -> None: ...
 
+    async def count_failure(self, endpoint_id: str, threshold: int, cooldown: timedelta) -> None:
+        """A failure that counts for the circuit breaker (FR-DEL-07)."""
+        ...
+
 
 class IngestionRepository(Protocol):
     """The ingestion transaction (C.5.5): claim the key first, then the message and its jobs."""
@@ -217,7 +267,11 @@ class IngestionRepository(Protocol):
 
     async def read_idempotency(self, key: str) -> IdempotencyRecord | None: ...
 
-    async def add_message(self, application_id: str, accepted: Accepted, body: bytes) -> None: ...
+    async def add_message(
+        self, application_id: str, accepted: Accepted, body: bytes, sealed: SealedSecret | None
+    ) -> None:
+        """`sealed` given: it is stored in place of `body`, whose length is kept (FR-SEC-05)."""
+        ...
 
     async def add_jobs(
         self, message_id: str, endpoint_ids: list[str], due_at: datetime
@@ -229,6 +283,14 @@ class SecretRepository(Protocol):
 
     async def active_versions(self, endpoint_id: str, now: datetime) -> list[SecretVersion]:
         """Versions valid at `now`, oldest first."""
+        ...
+
+    async def latest_version(self, endpoint_id: str) -> int:
+        """The highest version stored for the endpoint, 0 if none."""
+        ...
+
+    async def end_overlap(self, endpoint_id: str, until: datetime) -> None:
+        """Versions valid past `until` end then; the start of a rotation (FR-SEC-02)."""
         ...
 
     async def all_versions(self) -> list[tuple[str, SecretVersion]]:
@@ -244,6 +306,10 @@ class JobRepository(Protocol):
         ...
 
     async def due_tenants(self, limit: int) -> list[str]: ...
+
+    async def queue_stats(self) -> tuple[dict[str, int], dict[str, int]]:
+        """(jobs by status, endpoints by breaker state) across tenants (a lookup function)."""
+        ...
 
     async def claim(
         self, tenant_id: str, worker_id: str, max_endpoints: int, per_endpoint_cap: int
@@ -265,9 +331,8 @@ class JobRepository(Protocol):
 
     async def attempt_finished(self, lease: Lease, started: Started) -> bool: ...
 
-    async def delivery_input(self, lease: Lease) -> tuple[str, bytes, bool] | None:
-        """(endpoint URL, stored body bytes, the tenant's response capture) while the lease
-        holds, else None."""
+    async def delivery_input(self, lease: Lease) -> DeliveryInput | None:
+        """What one attempt sends while the lease holds, else None."""
         ...
 
     async def originals(self, message_id: str) -> dict[str, str]:
@@ -312,6 +377,10 @@ class MaintenanceRepository(Protocol):
 
     async def purge_sessions(self) -> int: ...
 
+    async def chore_tenants(self) -> builtins.list[str]:
+        """Tenants with an open bulk replay or a due notice (a lookup function)."""
+        ...
+
     async def purge_idempotency(self) -> int: ...
 
     async def purge_retention(self, days: int) -> int: ...
@@ -346,12 +415,171 @@ class Transport(Protocol):
         ...
 
 
-# signature_header(msg_id, timestamp, body, keys) of security/signing.py (FR-DEL-01)
-Signer = Callable[[str, int, bytes, Sequence[bytes]], str]
+class DeliveryMetrics(Protocol):
+    """observability/metrics.py (FR-OPS-04, NFR-OBS-01): bounded labels only."""
+
+    def attempt(self, error_class: str | None, seconds: float | None, lag: float) -> None: ...
+
+    def queue(self, depth: dict[str, int], breakers: dict[str, int]) -> None: ...
+
+
+class Mailer(Protocol):
+    async def send(self, to: Sequence[str], subject: str, body: str) -> None:
+        """Send one plain-text email; raises on failure, so the caller retries (FR-END-06)."""
+        ...
+
+
+class RateLimiter(Protocol):
+    async def hit(self, bucket: str, limit: int, window: int) -> int | None:
+        """Count one request in `bucket`; None if within `limit` per `window` seconds, else the
+        seconds until the window resets (Retry-After, FR-OPS-05)."""
+        ...
+
+
+class Signer(Protocol):
+    """signature_header of security/signing.py (FR-DEL-01, FR-SEC-07)."""
+
+    def __call__(
+        self,
+        msg_id: str,
+        timestamp: int,
+        body: bytes,
+        keys: Sequence[bytes],
+        *,
+        ed25519_seeds: Sequence[bytes] = (),
+        endpoint_id: str = "",
+    ) -> str: ...
+
+
+# security/signing.new_ed25519_key: (private seed, public key) for a v2a version (FR-SEC-07)
+KeyPairFactory = Callable[[], tuple[bytes, bytes]]
 
 
 class AuditLog(Protocol):
-    async def append(self, event: AuditEvent) -> None: ...
+    async def append(self, event: AuditEvent) -> None:
+        """Links the event into the tenant's hash chain (FR-OPS-01)."""
+        ...
+
+    async def list(self, limit: int, before: int | None) -> list[StoredAuditEvent]: ...
+
+    async def chain(
+        self, tenant_id: str, after: int, limit: int
+    ) -> builtins.list[StoredAuditEvent]:
+        """One tenant's events after ID `after`, oldest first (FR-OPS-02)."""
+        ...
+
+    async def head(self, tenant_id: str) -> bytes | None: ...
+
+
+class InvitationRepository(Protocol):
+    """Invitations and the tenant's member list (FR-AUTH-04)."""
+
+    async def add(self, invitation: Invitation, token_hash: bytes, invited_by: str) -> None: ...
+
+    async def list_open(self, now: datetime) -> builtins.list[Invitation]: ...
+
+    async def lookup(self, token_hash: bytes) -> Invitation | None:
+        """By token hash, before the tenant is known (a lookup function)."""
+        ...
+
+    async def accept(self, invitation_id: str) -> bool: ...
+
+    async def revoke(self, invitation_id: str) -> bool: ...
+
+    async def members(self) -> builtins.list[Member]: ...
+
+    async def lock_members(self) -> dict[str, str]: ...
+
+    async def set_role(self, user_id: str, role: str) -> None: ...
+
+    async def remove(self, user_id: str) -> None: ...
+
+
+class ReplayTaskRepository(Protocol):
+    async def add(self, task: ReplayTask, created_by: str) -> None: ...
+
+    async def get(self, task_id: str) -> ReplayTask | None: ...
+
+    async def run_page(self, limit: int) -> int | None:
+        """One page of the tenant's oldest open task (FR-LOG-04); None if none is open."""
+        ...
+
+
+class NoticeRepository(Protocol):
+    async def fold(self, endpoint_id: str, *, disabled: bool = False, dead: int = 0) -> None: ...
+
+    async def claim_due(self, limit: int, lease: timedelta) -> builtins.list[Notice]: ...
+
+    async def sent(self, notice_id: int) -> None: ...
+
+    async def failed(self, notice_id: int, retry_in: timedelta | None) -> None: ...
+
+    async def recipients(self, tenant_id: str) -> builtins.list[str]: ...
+
+    async def for_application(self, application_id: str) -> builtins.list[Notice]: ...
+
+
+class PortalRepository(Protocol):
+    async def add_link(
+        self, link_id: str, application_id: str, token_hash: bytes, expires_at: datetime
+    ) -> None: ...
+
+    async def redeem(self, token_hash: bytes) -> tuple[str, str] | None: ...
+
+    async def add_session(
+        self,
+        session_id: str,
+        application_id: str,
+        token_hash: bytes,
+        csrf_hash: bytes,
+        expires_at: datetime,
+    ) -> None: ...
+
+    async def lookup_session(self, token_hash: bytes) -> PortalSession | None: ...
+
+    async def revoke_all(self, application_id: str) -> int: ...
+
+
+class PasskeyRepository(Protocol):
+    """Passkey credentials and single-use challenges (FR-AUTH-02)."""
+
+    async def add_challenge(
+        self, challenge_id: str, challenge: bytes, user_id: str | None, lifetime: timedelta
+    ) -> None: ...
+
+    async def take_challenge(self, challenge_id: str) -> tuple[bytes, str | None] | None: ...
+
+    async def add(
+        self, user_id: str, credential_id: bytes, public_key: bytes, sign_count: int
+    ) -> None:
+        """Raises ConflictError if the credential is already registered."""
+        ...
+
+    async def of_user(self, user_id: str) -> list[bytes]: ...
+
+    async def get(self, credential_id: bytes) -> tuple[str, bytes, int] | None: ...
+
+    async def used(self, credential_id: bytes, sign_count: int) -> None: ...
+
+
+class Passkeys(Protocol):
+    """WebAuthn ceremonies (security/webauthn.py); verify_* raise ValueError on failure."""
+
+    def registration_options(
+        self, user_id: str, email: str, existing: list[bytes]
+    ) -> tuple[bytes, dict[str, Any]]: ...
+
+    def verify_registration(
+        self, credential: dict[str, Any], challenge: bytes
+    ) -> tuple[bytes, bytes, int]: ...
+
+    def authentication_options(self) -> tuple[bytes, dict[str, Any]]: ...
+
+    def credential_id(self, credential: dict[str, Any]) -> bytes: ...
+
+    def verify_authentication(
+        self, credential: dict[str, Any], challenge: bytes, public_key: bytes, sign_count: int
+    ) -> int: ...
 
 
 class Repositories(Protocol):
@@ -397,7 +625,22 @@ class Repositories(Protocol):
     def logs(self) -> LogRepository: ...
 
     @property
+    def passkeys(self) -> PasskeyRepository: ...
+
+    @property
     def maintenance(self) -> MaintenanceRepository: ...
+
+    @property
+    def invitations(self) -> InvitationRepository: ...
+
+    @property
+    def replay_tasks(self) -> ReplayTaskRepository: ...
+
+    @property
+    def notices(self) -> NoticeRepository: ...
+
+    @property
+    def portal(self) -> PortalRepository: ...
 
 
 class UnitOfWork(Protocol):

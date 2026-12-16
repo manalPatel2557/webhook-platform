@@ -18,28 +18,40 @@ from webhooks.api.routes.v1 import (
     api_keys,
     applications,
     attempts,
+    audit,
     auth,
     endpoints,
     event_types,
     health,
+    members,
     messages,
+    metrics,
+    portal,
+    replay_tasks,
     tenant,
 )
 from webhooks.api.schemas.common import ErrorOut
+from webhooks.core import config
 from webhooks.core.clock import Clock, SystemClock
 from webhooks.db.session import SqlUnitOfWork
+from webhooks.integrations.valkey import ValkeyRateLimiter
+from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
-from webhooks.security.key_provider.local import LocalKeyProvider
 from webhooks.security.passwords import Argon2PasswordHasher
+from webhooks.security.signing import new_ed25519_key
 from webhooks.security.ssrf import Resolver, SsrfGuard, system_resolver
+from webhooks.security.webauthn import WebAuthnPasskeys
 from webhooks.services.api_keys import ApiKeyService
 from webhooks.services.applications import ApplicationService
+from webhooks.services.audit import AuditService
 from webhooks.services.auth import AuthService
 from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
 from webhooks.services.health import HealthService
 from webhooks.services.ingestion import IngestionService
 from webhooks.services.logs import LogService
+from webhooks.services.members import MemberService
+from webhooks.services.portal import PortalService
 from webhooks.services.replay import ReplayService
 from webhooks.services.tenants import TenantService
 
@@ -54,9 +66,12 @@ def _cursor_key() -> bytes:
 def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        config.check(["WEBHOOK_APP_DATABASE_URL", "WEBHOOK_CURSOR_KEY", *config.key_settings()])
         engine = create_async_engine(os.environ["WEBHOOK_APP_DATABASE_URL"])
         uow, now = SqlUnitOfWork(engine), clock or SystemClock()
-        app.state.auth = AuthService(uow, Argon2PasswordHasher(), now)
+        public_url = os.environ.get("WEBHOOK_PUBLIC_URL")  # passkeys need it (FR-AUTH-02)
+        passkeys = WebAuthnPasskeys(public_url) if public_url else None
+        app.state.auth = AuthService(uow, Argon2PasswordHasher(), now, passkeys)
         app.state.tenants = TenantService(uow)
         app.state.api_keys = ApiKeyService(uow, now)
         app.state.applications = ApplicationService(uow, now)
@@ -64,20 +79,27 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         dev_mode = os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"  # FR-END-10
         guard = SsrfGuard(allow_http=dev_mode, resolve=resolve)
         # fails closed: no key file, no start (NFR-SEC-06)
-        cipher = EnvelopeCipher(LocalKeyProvider.from_file(os.environ["WEBHOOK_MASTER_KEY_FILE"]))
-        app.state.endpoints = EndpointService(uow, guard, cipher, now)
-        app.state.ingestion = IngestionService(uow, now)
-        app.state.logs = LogService(uow)
-        app.state.replays = ReplayService(uow)
+        cipher = EnvelopeCipher(key_provider.from_env())
+        app.state.endpoints = EndpointService(uow, guard, cipher, now, new_ed25519_key)
+        app.state.ingestion = IngestionService(uow, now, cipher)
+        app.state.logs = LogService(uow, cipher)
+        app.state.replays = ReplayService(uow, now)
+        app.state.members = MemberService(uow, now)
+        app.state.audit = AuditService(uow)
+        app.state.portal = PortalService(uow, now)
+        valkey_url = os.environ.get("WEBHOOK_VALKEY_URL")  # FR-OPS-05; unset: no rate limits
+        app.state.limiter = ValkeyRateLimiter(valkey_url) if valkey_url else None
         app.state.health = HealthService(uow)  # the API needs PostgreSQL only (FR-OPS-03)
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
+        if app.state.limiter is not None:
+            await app.state.limiter.close()
         await engine.dispose()
 
     errors_doc = {"model": ErrorOut, "description": "Error (C.8.3)"}
     app = FastAPI(
         title="Webhook Platform",
-        version="1.0.0",
+        version="1.1.0",
         lifespan=lifespan,
         # replaces FastAPI's default 422 body, which this API never sends
         responses={"4XX": errors_doc, "5XX": errors_doc},
@@ -93,6 +115,11 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
     app.include_router(endpoints.router)
     app.include_router(messages.router)
     app.include_router(attempts.router)
+    app.include_router(members.router)
+    app.include_router(audit.router)
+    app.include_router(replay_tasks.router)
+    app.include_router(portal.router)
+    app.include_router(metrics.router)
     return app
 
 

@@ -23,8 +23,9 @@ SCOPES = frozenset(
         "messages:read",
         "messages:write",
         "replay:write",
+        "portal:write",  # create portal links and end portal sessions (FR-POR-01, 03)
     }
-)  # `portal:write` joins in V1.1 (the database CHECK already allows it)
+)
 
 
 @dataclass(frozen=True)

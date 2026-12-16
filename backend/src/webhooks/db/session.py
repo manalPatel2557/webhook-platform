@@ -18,11 +18,16 @@ from webhooks.db.repositories.applications import SqlApplicationRepository
 from webhooks.db.repositories.audit import SqlAuditLog
 from webhooks.db.repositories.endpoints import SqlEndpointRepository
 from webhooks.db.repositories.event_types import SqlEventTypeRepository
+from webhooks.db.repositories.invitations import SqlInvitationRepository
 from webhooks.db.repositories.jobs import SqlJobRepository
 from webhooks.db.repositories.logs import SqlLogRepository
 from webhooks.db.repositories.maintenance import SqlMaintenanceRepository
 from webhooks.db.repositories.memberships import SqlMembershipRepository
 from webhooks.db.repositories.messages import SqlIngestionRepository
+from webhooks.db.repositories.notices import SqlNoticeRepository
+from webhooks.db.repositories.passkeys import SqlPasskeyRepository
+from webhooks.db.repositories.portal import SqlPortalRepository
+from webhooks.db.repositories.replay_tasks import SqlReplayTaskRepository
 from webhooks.db.repositories.secrets import SqlSecretRepository
 from webhooks.db.repositories.sessions import SqlSessionRepository
 from webhooks.db.repositories.tenants import SqlTenantRepository
@@ -45,6 +50,11 @@ class SqlRepositories:
         self.jobs = SqlJobRepository(conn)
         self.logs = SqlLogRepository(conn)
         self.maintenance = SqlMaintenanceRepository(conn)
+        self.invitations = SqlInvitationRepository(conn)
+        self.replay_tasks = SqlReplayTaskRepository(conn)
+        self.notices = SqlNoticeRepository(conn)
+        self.portal = SqlPortalRepository(conn)
+        self.passkeys = SqlPasskeyRepository(conn)
 
 
 # deadlock_detected, lock_not_available (lock_timeout): C.5.6 retries the transaction

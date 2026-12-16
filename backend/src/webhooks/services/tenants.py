@@ -21,13 +21,21 @@ class TenantService:
         return tenant
 
     async def update(
-        self, member: TenantMember, *, name: str | None, response_capture: bool | None
+        self,
+        member: TenantMember,
+        *,
+        name: str | None,
+        response_capture: bool | None,
+        encrypt_payloads: bool | None = None,
     ) -> Tenant:
         if member.role != "owner":
             raise ForbiddenError("Only the tenant owner can change its settings.")
         async with self._uow.begin(tenant_id=member.tenant_id) as repos:
             await repos.tenants.update_settings(
-                member.tenant_id, name=name, response_capture=response_capture
+                member.tenant_id,
+                name=name,
+                response_capture=response_capture,
+                encrypt_payloads=encrypt_payloads,
             )
         return await self.get(member)
 

@@ -1,12 +1,18 @@
 """Routes 19-26: endpoints (FR-END-01 to 03) and their signing secrets (FR-SEC-01)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from webhooks.api.schemas.common import Request, Timestamp
-from webhooks.domain.endpoints import MAX_URL_LENGTH
+from webhooks.domain.endpoints import (
+    HEADER_NAME,
+    HEADER_VALUE,
+    MAX_HEADERS,
+    MAX_URL_LENGTH,
+    is_reserved_header,
+)
 from webhooks.domain.subscriptions import FILTER, is_valid_pattern
 
 
@@ -25,6 +31,32 @@ Filter = Annotated[
 Filters = Annotated[list[Filter], Field(min_length=1, max_length=50)]
 Url = Annotated[str, Field(max_length=MAX_URL_LENGTH)]  # the full checks run in the service
 Description = Annotated[str | None, Field(default=None, max_length=255)]
+MaxInFlight = Annotated[int, Field(ge=1, le=100)]  # concurrent requests (FR-DEL-08)
+RateLimit = Annotated[int | None, Field(default=None, ge=1, le=1000)]  # per second (FR-END-04)
+
+
+def _headers(headers: dict[str, str] | None) -> dict[str, str] | None:
+    """Names are case-insensitive: stored lowercase, so two spellings cannot both be sent."""
+    if headers is None:
+        return None
+    lowered = {name.lower(): value for name, value in headers.items()}
+    if len(lowered) != len(headers):
+        raise PydanticCustomError("duplicate_header", "A header name appears twice.")
+    if any(is_reserved_header(name) for name in lowered):
+        raise PydanticCustomError(
+            "reserved_header", "Content-Type, Host, User-Agent and webhook-* are set by us."
+        )
+    return lowered
+
+
+HeaderName = Annotated[str, Field(pattern=f"^{HEADER_NAME.pattern}$")]
+HeaderValue = Annotated[str, Field(pattern=f"^{HEADER_VALUE.pattern}$")]
+# FR-END-08: stored sealed, shown masked; null (on PATCH) removes them all
+Headers = Annotated[
+    dict[HeaderName, HeaderValue] | None,
+    AfterValidator(_headers),
+    Field(default=None, max_length=MAX_HEADERS),
+]
 
 
 def _unique(filters: list[str] | None) -> list[str] | None:
@@ -35,6 +67,9 @@ class EndpointCreate(Request):
     url: Url
     description: Description = None
     filters: Filters  # for example ["invoice.*"]; ["*"] subscribes to every type
+    max_in_flight: MaxInFlight = 10
+    rate_limit: RateLimit = None
+    headers: Headers = None
 
     _filters = field_validator("filters")(_unique)
 
@@ -45,6 +80,9 @@ class EndpointPatch(Request):
     url: Url | None = None
     description: Description = None
     filters: Filters | None = None
+    max_in_flight: MaxInFlight | None = None
+    rate_limit: RateLimit = None  # null removes the limit
+    headers: Headers = None  # replaces every custom header
 
     _filters = field_validator("filters")(_unique)
 
@@ -69,6 +107,9 @@ class EndpointOut(BaseModel):
     created_at: Timestamp
     updated_at: Timestamp
     signing: list[SigningOut]  # versions only; route 26 reveals the secrets
+    max_in_flight: int
+    rate_limit: int | None
+    headers: dict[str, str]  # custom header names, each value shown as ******** (FR-END-08)
 
 
 class EndpointPage(BaseModel):
@@ -79,8 +120,13 @@ class EndpointPage(BaseModel):
 class SecretOut(BaseModel):
     version: int
     scheme: str
-    secret: str  # whsec_ + standard Base64 of the 32 bytes
+    secret: str | None  # v1: whsec_ + standard Base64 of the 32 bytes; v2a: null
+    public_key: str | None = None  # v2a: whpk_ + standard Base64; the whsk_ key never leaves
     valid_until: Timestamp | None
+
+
+class SecretRotate(Request):
+    scheme: Literal["v1", "v2a"] | None = None  # None keeps the current scheme (FR-SEC-07)
 
 
 class SecretReveal(BaseModel):

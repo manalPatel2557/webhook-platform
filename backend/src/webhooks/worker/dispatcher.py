@@ -8,6 +8,16 @@ in flight is only at its endpoint caps, so it is claimed again as soon as a send
 stop it claims nothing more and gives the sends in flight a grace period; a send still running
 after it is cancelled, and its lease simply expires, so another worker takes the job over
 (DB-06).
+
+Fairness (FR-DEL-06): while n tenants have due work, each may hold at most ceil(max / n) of this
+worker's send slots (its fair share), so one tenant's backlog cannot fill the worker while
+another tenant's jobs are ready. A tenant below its share is claimed for the difference only;
+a share left unused is free for the others again at the next pass, where n is recounted.
+
+Bounds (FR-DEL-10): sends in flight are bounded by count (`max_in_flight`) and by the total
+size of their bodies (`max_bytes`). The worker claims nothing while it is at either bound.
+shortcut: one claim may overshoot the byte bound by up to its own size (at most 10 bodies of
+256 KiB), since sizes are known only after the claim; claim by size if that ever matters.
 """
 
 import asyncio
@@ -26,6 +36,7 @@ RENEW_EVERY = 20.0  # seconds; the lease is 60 s (FR-DEL-05)
 GRACE = 25.0  # seconds to finish sends after SIGTERM; requests time out after 15 s (NFR-REL-04)
 SKIP = 0.25  # seconds a tenant with nothing due and nothing in flight is skipped (C.7.8, CR-08)
 PER_ENDPOINT = 10  # the default endpoint limit (DB-13)
+MAX_BYTES = 16 * 1024 * 1024  # body bytes in flight per worker (FR-DEL-10)
 
 
 class Dispatcher:
@@ -34,12 +45,15 @@ class Dispatcher:
         service: DeliveryService,
         *,
         max_in_flight: int = 100,
+        max_bytes: int = MAX_BYTES,
         idle: float = SKIP,
         renew_every: float = RENEW_EVERY,
         grace: float = GRACE,
     ) -> None:
         self._service = service
         self._max = max_in_flight
+        self._max_bytes = max_bytes
+        self._bytes = 0  # body bytes in flight
         self._idle = idle
         self._renew_every = renew_every
         self._grace = grace
@@ -67,13 +81,16 @@ class Dispatcher:
     async def _pass(self, stop: asyncio.Event) -> bool:
         now = time.monotonic()
         tenants = [t for t in await self._service.due_tenants(1000) if self._skip.get(t, 0) <= now]
+        share = -(-self._max // max(len(tenants), 1))  # ceil: the fair share (FR-DEL-06)
         claimed = False
         for tenant in tenants:  # one claim per tenant per pass, in due order (FR-DEL-06)
             if stop.is_set():
                 break
-            while len(self._tasks) >= self._max:
+            while len(self._tasks) >= self._max or self._bytes >= self._max_bytes:
                 await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
-            free = self._max - len(self._tasks)
+            free = min(self._max - len(self._tasks), share - self._busy[tenant])
+            if free <= 0:
+                continue  # at its fair share: claimed again when one of its sends finishes
             per_endpoint = min(PER_ENDPOINT, free)
             leases = await self._service.claim(tenant, free // per_endpoint, per_endpoint)
             if not leases and not self._busy[tenant]:  # capped tenants are not skipped
@@ -82,12 +99,14 @@ class Dispatcher:
                 task = asyncio.create_task(self._send(lease))
                 self._tasks.add(task)
                 self._busy[tenant] += 1
-                task.add_done_callback(partial(self._finished, tenant))
+                self._bytes += lease.size
+                task.add_done_callback(partial(self._finished, tenant, lease.size))
             claimed = claimed or bool(leases)
         return claimed
 
-    def _finished(self, tenant: str, task: asyncio.Task[None]) -> None:
+    def _finished(self, tenant: str, size: int, task: asyncio.Task[None]) -> None:
         self._tasks.discard(task)
+        self._bytes -= size
         self._busy[tenant] -= 1
         if not self._busy[tenant]:
             del self._busy[tenant]

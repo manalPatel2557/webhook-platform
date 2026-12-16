@@ -6,6 +6,9 @@
 - A request that carries a body must be `application/json`, else 415.
 - Each request ends in one JSON log line: method, path (never the query string), status,
   duration and the request, tenant and message IDs once known (NFR-OBS-02, FR-OPS-07).
+- Rate limits per source IP and per credential: excess gets 429 with Retry-After (FR-OPS-05).
+- Portal responses send `Referrer-Policy: no-referrer` (FR-POR-01).
+- Requests are counted and timed per route template and status for /metrics (FR-OPS-04).
 """
 
 import logging
@@ -15,8 +18,10 @@ from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, Request, Response
 
 from webhooks.api.errors import error_response
+from webhooks.api.rate_limit import WINDOW, buckets
 from webhooks.core.ids import new_id
 from webhooks.core.logging import bind
+from webhooks.observability.metrics import observe_request
 
 log = logging.getLogger("webhooks.access")
 
@@ -37,9 +42,26 @@ async def _per_request(
     media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if request.method in _BODY_METHODS and _has_body(request) and media_type != "application/json":
         return error_response(request, "unsupported_media_type", "Send application/json.")
+    limiter = getattr(request.app.state, "limiter", None)
+    if limiter is not None and request.url.path not in ("/healthz", "/readyz"):
+        for bucket, limit in buckets(request):
+            retry_after = await limiter.hit(bucket, limit, WINDOW)
+            if retry_after is not None:
+                limited = error_response(request, "rate_limited", "Too many requests; slow down.")
+                limited.headers["Retry-After"] = str(retry_after)
+                return limited
     response = await call_next(request)
     response.headers["X-Request-Id"] = request.state.request_id
     response.headers["Cache-Control"] = "no-store"
+    if getattr(request.state, "portal", False) or request.url.path.startswith("/portal"):
+        response.headers["Referrer-Policy"] = "no-referrer"
+    route = request.scope.get("route")
+    observe_request(
+        request.method,
+        getattr(route, "path", "unmatched"),  # the template: bounded labels (NFR-OBS-03)
+        response.status_code,
+        time.perf_counter() - started,
+    )
     log.info(
         "%s %s %s",
         request.method,

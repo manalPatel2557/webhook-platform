@@ -87,3 +87,14 @@ class SqlApplicationRepository:
         await self._conn.execute(
             text("UPDATE applications SET archived_at = now() WHERE id = :id"), {"id": app_id}
         )
+
+    async def set_endpoint_quota(self, app_id: str, quota: int) -> bool:
+        """FR-END-07, operator only; False if no such application in this tenant."""
+        result = await self._conn.execute(
+            text(
+                "UPDATE applications SET endpoint_quota = :quota"
+                " WHERE tenant_id = current_setting('app.tenant_id') AND id = :id"
+            ),  # explicit: the owner role running it may bypass RLS
+            {"id": app_id, "quota": quota},
+        )
+        return result.rowcount == 1

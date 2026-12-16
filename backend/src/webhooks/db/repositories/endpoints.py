@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.domain.endpoints import DELETED, Endpoint
 from webhooks.domain.ports import After
-from webhooks.domain.secrets import SigningVersion
+from webhooks.domain.secrets import SealedSecret, SigningVersion
 
 # Fixed queries, chosen in code: SQL is never assembled from pieces (CLAUDE.md)
 _GET = text(
@@ -70,22 +70,41 @@ def _endpoint(row: Row[Any]) -> Endpoint:
             )
             for s in row.signing or []
         ],
+        max_in_flight=row.max_in_flight,
+        rate_limit=row.rate_limit,
+        header_names=list(row.header_names),
     )
+
+
+def _sealed_headers(headers: SealedSecret | None) -> dict[str, object]:
+    return {
+        "headers_ct": headers.ciphertext if headers else None,
+        "headers_nonce": headers.nonce if headers else None,
+        "headers_wrapped": headers.wrapped_data_key if headers else None,
+        "headers_key_id": headers.data_key_id if headers else None,
+    }
 
 
 class SqlEndpointRepository:
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def add(self, endpoint: Endpoint) -> None:
+    async def add(self, endpoint: Endpoint, headers: SealedSecret | None = None) -> None:
         await self._conn.execute(
             text(
                 "INSERT INTO endpoints (tenant_id, id, application_id, url, description,"
-                " created_at, updated_at) VALUES (current_setting('app.tenant_id'), :id, :app,"
-                " :url, :description, :at, :at)"
+                " max_in_flight, rate_limit, created_at, updated_at, header_names,"
+                " headers_ciphertext, headers_nonce, headers_wrapped_key, headers_key_id)"
+                " VALUES (current_setting('app.tenant_id'), :id, :app, :url, :description,"
+                " :max_in_flight, :rate_limit, :at, :at, CAST(:names AS text[]), :headers_ct,"
+                " :headers_nonce, :headers_wrapped, :headers_key_id)"
             ),
             {
+                "names": endpoint.header_names,
+                **_sealed_headers(headers),
                 "id": endpoint.id,
+                "max_in_flight": endpoint.max_in_flight,
+                "rate_limit": endpoint.rate_limit,
                 "app": endpoint.application_id,
                 "url": endpoint.url,
                 "description": endpoint.description,
@@ -94,9 +113,10 @@ class SqlEndpointRepository:
         )
         await self._conn.execute(_ADD_FILTERS, {"id": endpoint.id, "patterns": endpoint.filters})
 
-    async def count_locked(self, application_id: str) -> int:
-        await self._conn.execute(
-            text("SELECT 1 FROM applications WHERE id = :app FOR UPDATE"), {"app": application_id}
+    async def count_locked(self, application_id: str) -> tuple[int, int]:
+        quota = await self._conn.scalar(
+            text("SELECT endpoint_quota FROM applications WHERE id = :app FOR UPDATE"),
+            {"app": application_id},
         )
         count = await self._conn.scalar(
             text(
@@ -104,7 +124,7 @@ class SqlEndpointRepository:
             ),
             {"app": application_id},
         )
-        return int(count or 0)
+        return int(count or 0), int(quota)
 
     async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None:
         row = (await self._conn.execute(_GET, {"app": application_id, "id": endpoint_id})).first()
@@ -127,18 +147,40 @@ class SqlEndpointRepository:
         description: str | None,
         set_description: bool,
         filters: builtins.list[str] | None,
+        max_in_flight: int | None = None,
+        rate_limit: int | None = None,
+        set_rate_limit: bool = False,
+        headers: SealedSecret | None = None,
+        header_names: builtins.list[str] | None = None,
     ) -> None:
         await self._conn.execute(
             text(
                 "UPDATE endpoints SET url = COALESCE(:url, url),"
                 " description = CASE WHEN :set_desc THEN :description ELSE description END,"
+                " max_in_flight = COALESCE(:max_in_flight, max_in_flight),"
+                " rate_limit = CASE WHEN :set_rate THEN :rate_limit ELSE rate_limit END,"
+                " header_names = COALESCE(CAST(:names AS text[]), header_names),"
+                " headers_ciphertext = CASE WHEN :set_headers THEN :headers_ct"
+                " ELSE headers_ciphertext END,"
+                " headers_nonce = CASE WHEN :set_headers THEN :headers_nonce"
+                " ELSE headers_nonce END,"
+                " headers_wrapped_key = CASE WHEN :set_headers THEN :headers_wrapped"
+                " ELSE headers_wrapped_key END,"
+                " headers_key_id = CASE WHEN :set_headers THEN :headers_key_id"
+                " ELSE headers_key_id END,"
                 " updated_at = now() WHERE id = :id"
             ),
             {
+                "names": header_names,
+                "set_headers": header_names is not None,
+                **_sealed_headers(headers),
                 "id": endpoint_id,
                 "url": url,
                 "description": description,
                 "set_desc": set_description,
+                "max_in_flight": max_in_flight,
+                "rate_limit": rate_limit,
+                "set_rate": set_rate_limit,
             },
         )
         if filters is not None:
@@ -199,6 +241,7 @@ class SqlEndpointRepository:
         await self._conn.execute(
             text(
                 "UPDATE endpoints SET last_success_at = now(), updated_at = now(),"
+                " consecutive_failures = 0, breaker_state = 'closed', breaker_open_until = NULL,"
                 " gate_closed_at = CASE WHEN gate_not_before <= :started THEN NULL"
                 "   ELSE gate_closed_at END,"
                 " gate_not_before = CASE WHEN gate_not_before <= :started THEN NULL"
@@ -206,6 +249,22 @@ class SqlEndpointRepository:
                 " WHERE id = :id"
             ),
             {"id": endpoint_id, "started": started_at},
+        )
+
+    async def count_failure(self, endpoint_id: str, threshold: int, cooldown: timedelta) -> None:
+        """RECORD 4d (FR-DEL-07): one more counting failure. The breaker opens at the threshold;
+        a failed half-open probe (any state but closed) reopens it for the cooldown."""
+        await self._conn.execute(
+            text(
+                "UPDATE endpoints SET consecutive_failures = consecutive_failures + 1,"
+                " breaker_state = CASE WHEN breaker_state <> 'closed'"
+                "   OR consecutive_failures + 1 >= :threshold THEN 'open' ELSE 'closed' END,"
+                " breaker_open_until = CASE WHEN breaker_state <> 'closed'"
+                "   OR consecutive_failures + 1 >= :threshold THEN now() + :cooldown"
+                "   ELSE breaker_open_until END,"
+                " updated_at = now() WHERE id = :id"
+            ),
+            {"id": endpoint_id, "threshold": threshold, "cooldown": cooldown},
         )
 
     async def close_gate(self, endpoint_id: str, pause: timedelta) -> None:
@@ -224,6 +283,23 @@ class SqlEndpointRepository:
             text(
                 "UPDATE endpoints SET enabled = false, disabled_reason = :reason,"
                 " disabled_at = now(), updated_at = now() WHERE enabled RETURNING id"
+            ),
+            {"reason": reason},
+        )  # RLS limits it to the tenant in context
+        return list(result.scalars())
+
+    async def disable_failing(self, reason: str) -> builtins.list[str]:
+        result = await self._conn.execute(
+            text(
+                "UPDATE endpoints e SET enabled = false, disabled_reason = :reason,"
+                " disabled_at = now(), updated_at = now()"
+                " WHERE e.enabled AND e.deleted_at IS NULL"
+                " AND COALESCE(e.last_success_at, e.created_at) < now() - interval '5 days'"
+                " AND EXISTS (SELECT 1 FROM delivery_attempts a"
+                "   WHERE a.tenant_id = e.tenant_id AND a.endpoint_id = e.id"
+                "   AND a.started_at > now() - interval '1 day'"
+                "   AND (a.error_class IS NOT NULL OR a.status_code NOT BETWEEN 200 AND 299))"
+                " RETURNING e.id"
             ),
             {"reason": reason},
         )  # RLS limits it to the tenant in context

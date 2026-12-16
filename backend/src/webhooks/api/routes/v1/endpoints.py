@@ -14,10 +14,11 @@ from webhooks.api.schemas.endpoints import (
     EndpointPatch,
     SecretOut,
     SecretReveal,
+    SecretRotate,
 )
 from webhooks.domain.accounts import Principal
-from webhooks.domain.endpoints import Endpoint
-from webhooks.domain.secrets import format_secret
+from webhooks.domain.endpoints import MASK, Endpoint
+from webhooks.domain.secrets import SecretVersion, format_public_key, format_secret
 from webhooks.services.endpoints import EndpointService
 
 router = APIRouter(prefix="/v1/apps/{app}/endpoints", tags=["endpoints"])
@@ -38,14 +39,24 @@ Service = Annotated[EndpointService, Depends(_service)]
 
 
 def _out(endpoint: Endpoint) -> EndpointOut:
-    return EndpointOut.model_validate(asdict(endpoint))
+    masked = {name: MASK for name in endpoint.header_names}  # values never leave (FR-END-08)
+    return EndpointOut.model_validate({**asdict(endpoint), "headers": masked})
 
 
 @router.post("", status_code=201)
 async def create_endpoint(
     app: str, body: EndpointCreate, response: Response, who: Writer, service: Service
 ) -> EndpointOut:
-    created = await service.create(who.tenant_id, app, body.url, body.description, body.filters)
+    created = await service.create(
+        who.tenant_id,
+        app,
+        body.url,
+        body.description,
+        body.filters,
+        body.max_in_flight,
+        body.rate_limit,
+        body.headers,
+    )
     response.headers["Location"] = f"/v1/apps/{created.application_id}/endpoints/{created.id}"
     return _out(created)
 
@@ -77,6 +88,11 @@ async def update_endpoint(
         description=body.description,
         set_description="description" in body.model_fields_set,
         filters=body.filters,
+        max_in_flight=body.max_in_flight,
+        rate_limit=body.rate_limit,
+        set_rate_limit="rate_limit" in body.model_fields_set,
+        headers=body.headers,
+        set_headers="headers" in body.model_fields_set,
     )
     return _out(updated)
 
@@ -104,14 +120,30 @@ async def reveal_secret(
 ) -> SecretReveal:
     """Each active secret version. Every call is written to the audit log (FR-SEC-03)."""
     revealed = await service.reveal(who, app, endpoint_id, rid)
-    return SecretReveal(
-        data=[
-            SecretOut(
-                version=v.version,
-                scheme=v.scheme,
-                secret=format_secret(secret),
-                valid_until=v.valid_until,
-            )
-            for v, secret in revealed
-        ]
+    return SecretReveal(data=[_secret(v, shown) for v, shown in revealed])
+
+
+@router.post("/{endpoint_id}/secret/rotate")
+async def rotate_secret(
+    app: str,
+    endpoint_id: str,
+    who: Revealer,
+    service: Service,
+    rid: RequestId,
+    body: SecretRotate | None = None,
+) -> SecretOut:
+    """New secret version; older ones keep signing for 24 hours (FR-SEC-02, FR-SEC-07)."""
+    scheme = body.scheme if body else None
+    version, shown = await service.rotate(who, app, endpoint_id, scheme, rid)
+    return _secret(version, shown)
+
+
+def _secret(v: SecretVersion, shown: bytes) -> SecretOut:
+    v2a = v.public_key is not None
+    return SecretOut(
+        version=v.version,
+        scheme=v.scheme,
+        secret=None if v2a else format_secret(shown),
+        public_key=format_public_key(shown) if v2a else None,
+        valid_until=v.valid_until,
     )

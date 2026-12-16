@@ -1,5 +1,7 @@
 """Routes 1-4: register, log in, log out, me (FR-AUTH-01, C.8.6)."""
 
+from typing import Any
+
 from pydantic import BaseModel, Field, field_validator
 
 from webhooks.api.schemas.common import Request, Timestamp
@@ -44,16 +46,43 @@ class MembershipOut(BaseModel):
 class RegisterResponse(BaseModel):
     user: UserOut
     tenant: TenantOut
-    session_token: str
+    session_token: str  # the 15-minute access token (FR-AUTH-03)
     expires_at: Timestamp
+    refresh_token: str
+    refresh_expires_at: Timestamp
 
 
 class LoginResponse(BaseModel):
     session_token: str
     expires_at: Timestamp
+    refresh_token: str
+    refresh_expires_at: Timestamp
     memberships: list[MembershipOut]
+
+
+class RefreshRequest(Request):
+    refresh_token: str = Field(max_length=100)
+
+
+class RefreshResponse(BaseModel):
+    session_token: str
+    expires_at: Timestamp
+    refresh_token: str
+    refresh_expires_at: Timestamp
 
 
 class MeResponse(BaseModel):
     user: UserOut
     memberships: list[MembershipOut]
+
+
+class PasskeyOptions(BaseModel):
+    """Pass `options` to navigator.credentials.create() or .get() (FR-AUTH-02)."""
+
+    challenge_id: str
+    options: dict[str, Any]
+
+
+class PasskeyCredential(Request):
+    challenge_id: str = Field(max_length=40)
+    credential: dict[str, Any]  # the browser's PublicKeyCredential as JSON

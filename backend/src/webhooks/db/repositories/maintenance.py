@@ -42,6 +42,10 @@ _GONE_SECRETS = text(
     " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j WHERE j.tenant_id = s.tenant_id"
     "  AND j.endpoint_id = s.endpoint_id AND j.status = 'in_flight')"
 )
+# FR-SEC-02: a rotated-out version is destroyed once its overlap has ended (sequence d)
+_EXPIRED_SECRETS = text(
+    "DELETE FROM endpoint_secrets WHERE valid_until IS NOT NULL AND valid_until < now()"
+)
 _GONE_ENDPOINTS = text(
     "DELETE FROM endpoints e USING applications a"
     " WHERE a.tenant_id = e.tenant_id AND a.id = e.application_id"
@@ -98,6 +102,10 @@ _TENANT_ROWS = [
         " SELECT tenant_id, id FROM api_keys LIMIT 5000)"
     ),
     text(
+        "DELETE FROM invitations WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM invitations LIMIT 5000)"
+    ),
+    text(
         "DELETE FROM memberships WHERE (tenant_id, user_id) IN ("
         " SELECT tenant_id, user_id FROM memberships LIMIT 5000)"
     ),
@@ -120,7 +128,12 @@ class SqlMaintenanceRepository:
 
     async def purge_sessions(self) -> int:
         purged: int = await self._conn.scalar(text("SELECT lookup.purge_sessions()"))
-        return purged
+        refresh: int = await self._conn.scalar(text("SELECT lookup.purge_refresh_tokens()"))
+        return purged + refresh
+
+    async def chore_tenants(self) -> builtins.list[str]:
+        result = await self._conn.execute(text("SELECT tenant_id FROM lookup.chore_tenants()"))
+        return list(result.scalars())
 
     async def purge_idempotency(self) -> int:
         return await self._count(
@@ -137,6 +150,7 @@ class SqlMaintenanceRepository:
 
     async def remove_deleted_resources(self) -> int:
         removed = await self._count(_GONE_SECRETS)
+        removed += await self._count(_EXPIRED_SECRETS)
         removed += await self._count(_GONE_ENDPOINTS)
         return removed + await self._count(_GONE_APPLICATIONS)
 

@@ -1,9 +1,17 @@
 # Front proxy (design C.7.2, C.8.1): body size limit before the API (FR-ING-05, T20) and HSTS
 # (FR-END-10). TLS ends at the Cloudflare edge; the tunnel reaches this listener over the Compose
 # network, so Caddy itself serves plain HTTP and runs no admin API.
+# V1.1: /metrics is never forwarded (FR-OPS-04); the API and the portal redemption go to the
+# api, every other path to the Next.js dashboard and portal pages. The client IP the API rate
+# limits by (FR-OPS-05) is the one Cloudflare reports when the request came through the tunnel
+# (a private address), else the TCP peer; any X-Forwarded-For a client sends is replaced.
 {
 	auto_https off
 	admin off
+	servers {
+		trusted_proxies static private_ranges
+		client_ip_headers CF-Connecting-IP
+	}
 }
 
 :8080 {
@@ -14,7 +22,17 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
-	reverse_proxy api:8000
+
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+
+	@api path /v1/* /healthz /readyz /portal/redeem
+	reverse_proxy @api api:8000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+	reverse_proxy dashboard:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
 
 	# the C.8.3 error shape for the one error Caddy answers itself
 	handle_errors 413 {

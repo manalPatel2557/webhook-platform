@@ -1,8 +1,97 @@
-# Benchmarks (NFR-PERF-01 to 06)
+# Benchmarks (NFR-PERF-01 to 07)
 
 Every run states its conditions (NFR-PERF-06). Queue latency and HTTP latency are reported
 separately; both come from the database (`tools/load-tests/delivery.sql`), because V1.0 has no
 metrics (CR-05).
+
+## Run 4 — 17 December 2026, V1 (`v1.1.0`) versus V2 (`main`), NFR-PERF-07
+
+### Conditions (identical for both versions, NFR-PERF-06)
+
+| Item | Value |
+| --- | --- |
+| Hardware, Docker | As run 1: i5-1240P (16 threads), 16 GB RAM, Docker Desktop engine 29.10.1, WSL 2 VM with 16 CPUs and 7.6 GB |
+| Commits | V1: tag `v1.1.0` (`8e842d6`), built from a separate git worktree. V2: `main` at `6de874e` |
+| Stack | `docker-compose.yml` + `tools/load-tests/compose.bench.yml` + a run overlay (below), project `whbench`; k6 → caddy → api. Each scenario on a **fresh stack** (`down -v`, `up`); one stack at a time; V1 ran first, then V2 |
+| PostgreSQL | 16.16, image defaults as run 1 |
+| API | 4 uvicorn processes (`WEBHOOK_API_PROCESSES=4`); Valkey rate limiter on, limits raised to 100,000,000 per minute (one k6 IP and key would otherwise be throttled at 10/s) |
+| Workers | **4** in every scenario (`--scale worker=4`); 100 sends in flight per worker, 10 per endpoint (DB-13) |
+| Tenants, endpoints | 1 tenant per k6 run, 1 application, **2 endpoints** subscribed to every type (2 jobs per message) |
+| Receivers | Caddy answering `200 ok`; for the noisy tenant a second Caddy answering `500` (203.0.114.11, same isolated bridge) |
+| Payload | 1,024-byte `data` string (envelope about 1.1 KB) |
+| Load generator | k6 2.4.0 (`grafana/k6:2.4.0`), `tools/load-tests/ingest.js` (identical in both versions), constant-arrival-rate, 200 pre-allocated / 1,000 max VUs |
+| Mode | `WEBHOOK_DEV_MODE=true`; Kafka, tracing, S3, egress proxy and split services off (V2 defaults) |
+| Measures | Ingestion from k6 (`http_req_duration`, accepted = 202 checks). Queue latency (accepted → first attempt started) and HTTP latency from `tools/load-tests/delivery.sql` with an explicit tenant filter. CPU from one `docker stats` sample (noisy: at the end; peak: at 60 s; sustained: at 5 min) |
+
+V2 needed one workaround: on a fresh volume its postgres exits, because `init-roles.sh` runs
+`ALTER ROLE webhook_owner NOSUPERUSER` (`WEBHOOK_PLAIN_OWNER=true`) and PostgreSQL 16 refuses
+that on the bootstrap user ("The bootstrap user must have the SUPERUSER attribute"). The V2 runs
+set `WEBHOOK_PLAIN_OWNER=false`, so the owner stays a superuser as in V1. The owner role is used
+only by `migrate` and `partitions`, not on the measured paths. **This is an open V2 defect**: the
+Compose stack does not start as committed (CI never takes that branch).
+
+### Scenarios
+
+1. **Lag**: 5 msg/s for 2 min.
+2. **Noisy neighbour**: tenant A sends 50 msg/s for 150 s to 2 endpoints answering 500; tenant B
+   starts 15 s later and sends 5 msg/s for 2 min to healthy endpoints (scenario 1's load). B's
+   figures are compared with scenario 1.
+3. **Worker kill**: 20 msg/s for 3 min; at 60 s `docker kill -s KILL` one of the 4 workers (not
+   restarted); measured 150 s after the load ends.
+4. **Peak**: 500 msg/s offered for 2 min.
+5. **Sustained**: 100 msg/s offered for 10 min (run 3's load).
+
+### Results
+
+| Measure | Target | V1 (`v1.1.0`) | V2 (`main`) | Verdict |
+| --- | --- | --- | --- | --- |
+| Ingestion peak (NFR-PERF-01) | p99 < 50 ms at 500 msg/s | **65.9 msg/s** accepted, 1.03% errors; p50 13.7 s, p99 46.0 s; 52,017 iterations dropped | **66.3 msg/s** accepted, 0% errors; p50 16.1 s, p99 34.4 s; 52,044 dropped | Both **missed**; same capacity, V2 fewer errors |
+| Sustained ingestion (NFR-PERF-02) | 1,000 msg/s, 10 min, < 0.1% errors | 100/s offered: **65.1 msg/s** accepted, **0.81%** errors, p99 42.6 s | 100/s offered: **52.0 msg/s** accepted, **0.07%** errors, p99 40.9 s | Both **missed**; V2 accepts **20% less** |
+| Delivery lag (NFR-PERF-03) | p95 < 1 s, healthy endpoints | Queue p50 106 ms, **p95 243 ms**, p99 266 ms; HTTP p95 13 ms; 1,200/1,200 succeeded | Queue p50 120 ms, **p95 250 ms**, p99 268 ms; HTTP p95 8 ms; 1,200/1,200 succeeded | Both **met** |
+| Noisy neighbour (NFR-REL-03) | B's p95 lag rises < 5% | B: p95 **255 ms** (+4.7%), p99 281 ms; 1,202/1,202 succeeded. Postgres 17% CPU | B: p95 **1,362 ms (+444%)**, p50 784 ms, p99 1,702 ms; 1,202/1,202 succeeded. Postgres 52% CPU | V1 **met** (barely); V2 **missed**, and over the 1 s lag target |
+| Worker kill (NFR-REL-01, 05) | no loss; reclaimed within 2 min | 7,200/7,200 jobs succeeded; 6 jobs held by the killed worker re-attempted after **60.3 s** (lease); no duplicate 2xx. Queue p95 92 s (40 jobs/s is above V1's delivery rate) | 7,202/7,202 succeeded; queue p95 **4.7 s**, max 5.7 s; **0 jobs re-attempted**: the killed worker held no claim, so lease recovery was not exercised | V1 **met**; V2 no loss, recovery **not measured** |
+| Delivery under load | — | Peak: 2,093 attempts in about 2.2 min (≈16/s); sustained: 10,587 attempts in about 10 min (≈17/s) | Peak: **286** attempts (≈2/s); sustained: **773** attempts (≈1.3/s); worker CPU 0–7% | **V2 much worse** |
+| CPU (`docker stats`) | — | Peak: api 402%, postgres 380%, workers 8–79%. Sustained: api 406%, postgres 317%, workers 5–89% | Peak: api 380%, postgres 371%, workers 4–7%. Sustained: api 393%, postgres 459%, workers 0–7% | V2 postgres busier, workers idle |
+
+### Where V2 is worse
+
+1. **Delivery starves while ingestion is heavy.** With the API saturated, V2 delivered about a
+   tenth of V1's attempts (1.3/s against 17/s in the sustained run) while its workers sat near 0%
+   CPU and PostgreSQL used more CPU than V1. At light load (20 msg/s) V2 delivered faster than
+   V1 (queue p95 4.7 s against 92 s), so the difference appears only under ingestion pressure.
+   The cause is not diagnosed; the V2 additions on the ingestion and claim paths (ordered-delivery
+   index and claim filter, `daily_usage` counter row, plan-limit check, outbox) are where to look.
+2. **Noisy neighbour.** A tenant whose endpoints all fail raised a healthy tenant's p95 lag from
+   250 ms to 1.36 s in V2 (V1: 243 → 255 ms). PostgreSQL CPU was 3× V1's during that scenario.
+3. **Sustained ingestion** accepted 20% fewer messages (52 against 65 msg/s), with fewer errors.
+4. **The Compose stack does not start as committed** (above).
+
+### Run notes
+
+- V1's first noisy-neighbour run was discarded: its owner role is a superuser, so the per-tenant
+  `SET app.tenant_id` did not filter and both tenants' figures were mixed. It was repeated on a
+  fresh stack with explicit tenant filters; that first run also showed API p95 of about 4 s
+  (against 42 ms in the repeat), which is laptop noise to keep in mind for single runs.
+- V1 here ingests less than run 3 (65 against 95 msg/s): V1.1 added the Valkey rate limiter, usage
+  and audit work to each request since run 3. Both versions in this run share those costs.
+- Each scenario ran once; differences under about 10% are within run-to-run noise on this laptop.
+- Not run: Kafka queue backend and split services with the egress proxy (off by the author's
+  decision, 2026-12-17), list queries (NFR-PERF-04), 1 versus 4 workers (NFR-SCAL-01).
+
+### Reproduce run 4
+
+V1 from a worktree (`git worktree add <dir> v1.1.0`), V2 from `main`; per scenario, on a fresh stack:
+
+```
+docker compose -p whbench --env-file <bench.env> -f docker-compose.yml -f tools/load-tests/compose.bench.yml -f tools/load-tests/compose.run4.yml up -d --scale worker=4
+docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s:ro" -e RATE=5 -e DURATION=2m grafana/k6:2.4.0 run /s/ingest.js
+docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/delivery.sql
+docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/recovery.sql
+docker compose -p whbench down -v --remove-orphans
+```
+
+The noisy tenant adds `-e RATE=50 -e DURATION=150s -e RECEIVER=http://203.0.114.11:9000/fail`.
+For V2, also set `WEBHOOK_PLAIN_OWNER: "false"` on postgres until the bootstrap-role defect is fixed.
 
 ## Run 3 — 14 December 2026, after CR-11 (`due_tenants()` probe), dev machine
 

@@ -28,7 +28,7 @@ dev = [
     "mypy>=2.4.1",
     "import-linter>=2.1",
     "schemathesis>=4.36.0",  # API contract tests against openapi.json
-    "types-jsonschema>=4.23",  # mypy stubs; jsonschema ships none
+    "types-jsonschema>=4.26.0.20261006",  # mypy stubs; jsonschema ships none
 ]
 
 [build-system]

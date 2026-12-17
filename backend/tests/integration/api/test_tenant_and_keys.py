@@ -39,6 +39,10 @@ def test_owner_reads_and_changes_tenant_settings(client: TestClient, owner: dict
         "response_capture": False,
         "created_at": tenant["created_at"],
         "encrypt_payloads": False,
+        "plan": "free",  # FR-BIL-02: no limits until the operator sets a plan
+        "monthly_message_limit": None,
+        "application_limit": None,
+        "endpoint_limit": None,
     }
     changed = client.patch("/v1/tenant", json={"response_capture": True}, headers=_as(owner))
     assert changed.status_code == 200

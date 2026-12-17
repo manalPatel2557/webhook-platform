@@ -73,6 +73,7 @@ def _endpoint(row: Row[Any]) -> Endpoint:
         max_in_flight=row.max_in_flight,
         rate_limit=row.rate_limit,
         header_names=list(row.header_names),
+        ordered=row.ordered,
     )
 
 
@@ -93,11 +94,11 @@ class SqlEndpointRepository:
         await self._conn.execute(
             text(
                 "INSERT INTO endpoints (tenant_id, id, application_id, url, description,"
-                " max_in_flight, rate_limit, created_at, updated_at, header_names,"
+                " max_in_flight, rate_limit, ordered, created_at, updated_at, header_names,"
                 " headers_ciphertext, headers_nonce, headers_wrapped_key, headers_key_id)"
                 " VALUES (current_setting('app.tenant_id'), :id, :app, :url, :description,"
-                " :max_in_flight, :rate_limit, :at, :at, CAST(:names AS text[]), :headers_ct,"
-                " :headers_nonce, :headers_wrapped, :headers_key_id)"
+                " :max_in_flight, :rate_limit, :ordered, :at, :at, CAST(:names AS text[]),"
+                " :headers_ct, :headers_nonce, :headers_wrapped, :headers_key_id)"
             ),
             {
                 "names": endpoint.header_names,
@@ -105,6 +106,7 @@ class SqlEndpointRepository:
                 "id": endpoint.id,
                 "max_in_flight": endpoint.max_in_flight,
                 "rate_limit": endpoint.rate_limit,
+                "ordered": endpoint.ordered,
                 "app": endpoint.application_id,
                 "url": endpoint.url,
                 "description": endpoint.description,
@@ -125,6 +127,12 @@ class SqlEndpointRepository:
             {"app": application_id},
         )
         return int(count or 0), int(quota)
+
+    async def count_tenant_active(self) -> int:
+        count = await self._conn.scalar(
+            text("SELECT count(*) FROM endpoints WHERE deleted_at IS NULL")
+        )
+        return int(count or 0)
 
     async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None:
         row = (await self._conn.execute(_GET, {"app": application_id, "id": endpoint_id})).first()
@@ -152,6 +160,7 @@ class SqlEndpointRepository:
         set_rate_limit: bool = False,
         headers: SealedSecret | None = None,
         header_names: builtins.list[str] | None = None,
+        ordered: bool | None = None,
     ) -> None:
         await self._conn.execute(
             text(
@@ -159,6 +168,7 @@ class SqlEndpointRepository:
                 " description = CASE WHEN :set_desc THEN :description ELSE description END,"
                 " max_in_flight = COALESCE(:max_in_flight, max_in_flight),"
                 " rate_limit = CASE WHEN :set_rate THEN :rate_limit ELSE rate_limit END,"
+                " ordered = COALESCE(:ordered, ordered),"
                 " header_names = COALESCE(CAST(:names AS text[]), header_names),"
                 " headers_ciphertext = CASE WHEN :set_headers THEN :headers_ct"
                 " ELSE headers_ciphertext END,"
@@ -181,6 +191,7 @@ class SqlEndpointRepository:
                 "max_in_flight": max_in_flight,
                 "rate_limit": rate_limit,
                 "set_rate": set_rate_limit,
+                "ordered": ordered,
             },
         )
         if filters is not None:
@@ -253,15 +264,17 @@ class SqlEndpointRepository:
 
     async def count_failure(self, endpoint_id: str, threshold: int, cooldown: timedelta) -> None:
         """RECORD 4d (FR-DEL-07): one more counting failure. The breaker opens at the threshold;
-        a failed half-open probe (any state but closed) reopens it for the cooldown."""
+        a failed half-open probe reopens it for the cooldown. Already-open late failures do not
+        extend the cooldown."""
         await self._conn.execute(
             text(
                 "UPDATE endpoints SET consecutive_failures = consecutive_failures + 1,"
-                " breaker_state = CASE WHEN breaker_state <> 'closed'"
-                "   OR consecutive_failures + 1 >= :threshold THEN 'open' ELSE 'closed' END,"
-                " breaker_open_until = CASE WHEN breaker_state <> 'closed'"
-                "   OR consecutive_failures + 1 >= :threshold THEN now() + :cooldown"
-                "   ELSE breaker_open_until END,"
+                " breaker_state = CASE WHEN breaker_state = 'half_open'"
+                "   OR (breaker_state = 'closed' AND consecutive_failures + 1 >= :threshold)"
+                "   THEN 'open' ELSE breaker_state END,"
+                " breaker_open_until = CASE WHEN breaker_state = 'half_open'"
+                "   OR (breaker_state = 'closed' AND consecutive_failures + 1 >= :threshold)"
+                "   THEN now() + :cooldown ELSE breaker_open_until END,"
                 " updated_at = now() WHERE id = :id"
             ),
             {"id": endpoint_id, "threshold": threshold, "cooldown": cooldown},

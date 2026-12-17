@@ -8,7 +8,7 @@ records are designed against real use. `Clock` is in core.
 import builtins
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 from webhooks.domain.accounts import Invitation, Member, Membership, StoredSession, Tenant, User
@@ -18,6 +18,7 @@ from webhooks.domain.audit import AuditEvent, StoredAuditEvent
 from webhooks.domain.delivery import Decision, DeliveryInput, Lease, Outcome, Started
 from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.event_types import EventType
+from webhooks.domain.inbound import InboundSource, StoredInboundSource
 from webhooks.domain.logs import (
     Attempt,
     AttemptStatus,
@@ -30,6 +31,7 @@ from webhooks.domain.messages import Accepted, IdempotencyRecord
 from webhooks.domain.notices import Notice
 from webhooks.domain.portal import PortalSession
 from webhooks.domain.secrets import SealedSecret, SecretVersion
+from webhooks.domain.usage import DailyUsage
 
 
 class TenantRepository(Protocol):
@@ -42,6 +44,22 @@ class TenantRepository(Protocol):
         ...
 
     async def get(self, tenant_id: str) -> Tenant | None: ...
+
+    async def lock_for_limit(self, tenant_id: str) -> Tenant | None:
+        """Lock the tenant row when enforcing plan limits concurrently (FR-BIL-02)."""
+        ...
+
+    async def set_plan(
+        self,
+        tenant_id: str,
+        *,
+        plan: str,
+        monthly_message_limit: int | None,
+        application_limit: int | None,
+        endpoint_limit: int | None,
+    ) -> bool:
+        """Operator-only plan and limit update (FR-BIL-02); False if tenant does not exist."""
+        ...
 
     async def update_settings(
         self,
@@ -151,6 +169,10 @@ class ApplicationRepository(Protocol):
         """FR-END-07, operator only; False if the application does not exist."""
         ...
 
+    async def count_active(self) -> int:
+        """Non-archived applications of the tenant in context (FR-BIL-02)."""
+        ...
+
 
 class EventTypeRepository(Protocol):
     async def add(self, event_type: EventType) -> None:
@@ -198,6 +220,10 @@ class EndpointRepository(Protocol):
         lock until commit so two creations cannot both pass the quota."""
         ...
 
+    async def count_tenant_active(self) -> int:
+        """Non-deleted endpoints across the tenant in context (FR-BIL-02)."""
+        ...
+
     async def get(self, application_id: str, endpoint_id: str) -> Endpoint | None: ...
 
     async def list(self, application_id: str, limit: int, after: After) -> list[Endpoint]: ...
@@ -215,6 +241,7 @@ class EndpointRepository(Protocol):
         set_rate_limit: bool = False,
         headers: SealedSecret | None = None,
         header_names: builtins.list[str] | None = None,
+        ordered: bool | None = None,
     ) -> None:
         """Change what is given; `filters` replaces the whole list. `header_names` not None
         replaces the custom headers with `headers` (None and [] remove them, FR-END-08)."""
@@ -268,14 +295,82 @@ class IngestionRepository(Protocol):
     async def read_idempotency(self, key: str) -> IdempotencyRecord | None: ...
 
     async def add_message(
-        self, application_id: str, accepted: Accepted, body: bytes, sealed: SealedSecret | None
+        self,
+        application_id: str,
+        accepted: Accepted,
+        body: bytes,
+        sealed: SealedSecret | None,
+        ordering_key: str | None = None,
     ) -> None:
         """`sealed` given: it is stored in place of `body`, whose length is kept (FR-SEC-05)."""
         ...
 
     async def add_jobs(
-        self, message_id: str, endpoint_ids: list[str], due_at: datetime
+        self,
+        message_id: str,
+        endpoint_ids: list[str],
+        due_at: datetime,
+        ordering_key: str | None = None,
     ) -> None: ...
+
+
+class UsageRepository(Protocol):
+    """Per-tenant per-UTC-day usage counters (FR-BIL-01 to 03)."""
+
+    async def record_message(self, usage_date: date) -> None: ...
+
+    async def record_attempt(self, usage_date: date, bytes_delivered: int) -> None: ...
+
+    async def month_messages(self, month_start: date, month_end: date) -> int: ...
+
+    async def daily_range(self, since: date, until: date) -> list[DailyUsage]: ...
+
+
+class InboundSourceRepository(Protocol):
+    """Inbound webhook sources (FR-INB-01 to FR-INB-03)."""
+
+    async def add(self, source: InboundSource, secret: SealedSecret) -> None: ...
+
+    async def get(self, application_id: str, source_id: str) -> InboundSource | None: ...
+
+    async def list(self, application_id: str, limit: int, after: After) -> list[InboundSource]: ...
+
+    async def update(
+        self,
+        source_id: str,
+        *,
+        name: str | None = None,
+        event_type: str | None = None,
+        scheme: str | None = None,
+        header_name: str | None = None,
+        encoding: str | None = None,
+        enabled: bool | None = None,
+        secret: SealedSecret | None = None,
+    ) -> None: ...
+
+    async def delete(self, source_id: str) -> bool: ...
+
+    async def lookup(self, source_id: str) -> tuple[StoredInboundSource, SealedSecret] | None:
+        """(source, sealed secret) via `lookup.lookup_inbound_source`."""
+        ...
+
+
+class InboundVerifier(Protocol):
+    """Verifies inbound webhook requests before ingestion (FR-INB-02)."""
+
+    def verify(
+        self,
+        scheme: str,
+        *,
+        header_name: str | None,
+        encoding: str | None,
+        secret: bytes,
+        headers: dict[str, str],
+        raw_body: bytes,
+        now: datetime,
+    ) -> str | None:
+        """Returns the sender message ID if present, else raises UnauthenticatedError."""
+        ...
 
 
 class SecretRepository(Protocol):
@@ -626,6 +721,12 @@ class Repositories(Protocol):
 
     @property
     def passkeys(self) -> PasskeyRepository: ...
+
+    @property
+    def usage(self) -> UsageRepository: ...
+
+    @property
+    def inbound(self) -> InboundSourceRepository: ...
 
     @property
     def maintenance(self) -> MaintenanceRepository: ...

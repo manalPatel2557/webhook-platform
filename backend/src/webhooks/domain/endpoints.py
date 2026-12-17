@@ -34,6 +34,7 @@ class Endpoint:
     max_in_flight: int = MAX_IN_FLIGHT  # FR-DEL-08
     rate_limit: int | None = None  # deliveries per second, None for no limit (FR-END-04)
     header_names: list[str] = field(default_factory=list)  # FR-END-08; values stay sealed
+    ordered: bool = False  # FR-DEL-15: serialise deliveries per ordering key
 
 
 # Custom headers (FR-END-08): names are HTTP tokens, values one line; the platform's own

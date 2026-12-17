@@ -64,10 +64,7 @@ class SqlPasskeyRepository:
         """(user ID, public key, sign count), locked until commit for the sign-count update."""
         row = (
             await self._conn.execute(
-                text(
-                    "SELECT user_id, public_key, sign_count FROM passkey_credentials"
-                    " WHERE credential_id = :id FOR UPDATE"
-                ),
+                text("SELECT user_id, public_key, sign_count FROM lookup.get_passkey(:id)"),
                 {"id": credential_id},
             )
         ).first()
@@ -75,9 +72,6 @@ class SqlPasskeyRepository:
 
     async def used(self, credential_id: bytes, sign_count: int) -> None:
         await self._conn.execute(
-            text(
-                "UPDATE passkey_credentials SET sign_count = :count, last_used_at = now()"
-                " WHERE credential_id = :id"
-            ),
+            text("SELECT lookup.use_passkey(:id, :count)"),
             {"id": credential_id, "count": sign_count},
         )

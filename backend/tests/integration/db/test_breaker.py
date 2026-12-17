@@ -1,6 +1,8 @@
 """FR-DEL-07: the circuit breaker opens after 10 counting failures, lets exactly one probe
 through after 60 s, closes on its success and reopens on its failure."""
 
+from datetime import timedelta
+
 import asyncpg
 
 from webhooks.db.session import SqlUnitOfWork
@@ -58,3 +60,24 @@ async def test_4xx_and_429_neither_count_nor_reset(
     await owner.execute("UPDATE endpoints SET consecutive_failures = 5 WHERE id = $1", endpoint)
     await _fail(w, shop.tenant, _http(404))
     assert tuple(await owner.fetchrow(_STATE, endpoint)) == ("closed", 5)
+
+
+async def test_late_failure_on_open_breaker_does_not_restart_cooldown(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    endpoint = await _endpoint(owner, shop, 10)
+    w = _worker(uow)
+    await _fail(w, shop.tenant, Outcome(None, ErrorClass.TIMEOUT))
+    assert tuple(await owner.fetchrow(_STATE, endpoint)) == ("open", 10)
+    await owner.execute(
+        "UPDATE endpoints SET breaker_open_until = breaker_open_until - interval '30 s'"
+        " WHERE id = $1",
+        endpoint,
+    )
+    earlier = await owner.fetchval(
+        "SELECT breaker_open_until FROM endpoints WHERE id = $1", endpoint
+    )
+    async with uow.begin(tenant_id=shop.tenant) as repos:
+        await repos.endpoints.count_failure(endpoint, 10, timedelta(seconds=60))
+    after = await owner.fetchval("SELECT breaker_open_until FROM endpoints WHERE id = $1", endpoint)
+    assert after == earlier

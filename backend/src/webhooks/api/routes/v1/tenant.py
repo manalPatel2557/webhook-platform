@@ -31,6 +31,10 @@ def _out(tenant: Tenant) -> TenantOut:
         response_capture=tenant.response_capture,
         created_at=tenant.created_at,
         encrypt_payloads=tenant.encrypt_payloads,
+        plan=tenant.plan,
+        monthly_message_limit=tenant.monthly_message_limit,
+        application_limit=tenant.application_limit,
+        endpoint_limit=tenant.endpoint_limit,
     )
 
 

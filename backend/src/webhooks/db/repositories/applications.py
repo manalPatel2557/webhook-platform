@@ -98,3 +98,9 @@ class SqlApplicationRepository:
             {"id": app_id, "quota": quota},
         )
         return result.rowcount == 1
+
+    async def count_active(self) -> int:
+        count = await self._conn.scalar(
+            text("SELECT count(*) FROM applications WHERE archived_at IS NULL")
+        )
+        return int(count or 0)

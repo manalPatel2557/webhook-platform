@@ -11,6 +11,9 @@ from webhooks.domain.event_types import NAME
 class MessageCreate(Request):
     event_type: str = Field(max_length=100, pattern=f"^{NAME.pattern}$")  # for example invoice.paid
     data: dict[str, Any]  # must be a JSON object; sent to receivers with the sender's exact digits
+    ordering_key: str | None = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[\x20-\x7e]{1,128}$"
+    )  # FR-DEL-15: serialise delivery for ordered endpoints under this key
 
 
 class MessageAccepted(BaseModel):

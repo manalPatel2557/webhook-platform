@@ -36,3 +36,16 @@ def test_sign_in_has_its_own_small_limit_and_sessions_are_hashed() -> None:
     session = buckets(_request("/v1/apps", {"Authorization": "Bearer whs_abcdef"}))
     assert session[1][0].startswith("tok:")
     assert "whs_abcdef" not in session[1][0]
+
+
+def test_inbound_source_has_its_own_bucket() -> None:
+    source_id = new_id("inb")
+    found = dict(buckets(_request(f"/v1/in/{source_id}", {})))
+    assert found[f"inb:{source_id}"] == 600
+    assert found["ip:203.0.113.9"] == 600
+
+
+def test_an_empty_client_host_shares_the_unknown_bucket() -> None:
+    request = _request("/v1/auth/login", {})
+    request.scope["client"] = ("", 0)  # proxy headers gave no address (defect 3)
+    assert dict(buckets(request))["auth:unknown"] == 20

@@ -32,6 +32,12 @@ _TENANT_TABLES = [
     "delivery_jobs",
     "delivery_attempts",
     "audit_events",
+    "daily_usage",  # V2 S2 (migration 0013)
+    "inbound_sources",  # V2 S3 (migration 0014)
+]
+_USER_TABLES = [
+    "passkey_credentials",  # FR-AUTH-02 (migration 0012)
+    "passkey_challenges",
 ]
 
 # how PostgreSQL prints the policy expression of migrations 0002 and 0008
@@ -59,7 +65,7 @@ async def test_every_tenant_table_has_forced_rls(owner: asyncpg.Connection) -> N
         "SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity"
         " AND relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')"
     )
-    assert sorted(r["relname"] for r in rows) == sorted(_TENANT_TABLES)
+    assert sorted(r["relname"] for r in rows) == sorted(_TENANT_TABLES + _USER_TABLES)
 
 
 async def test_any_table_with_tenant_id_has_forced_rls_and_a_policy(
@@ -90,7 +96,11 @@ async def test_every_tenant_policy_is_the_tenant_check_and_nothing_wider(
     found = sorted((r["tablename"], r["policyname"], r["cmd"]) for r in rows)
     expected = sorted(
         [(t, "tenant_isolation", "ALL") for t in _TENANT_TABLES]
-        + [("memberships", "own_memberships", "SELECT")]
+        + [
+            ("memberships", "own_memberships", "SELECT"),
+            ("passkey_credentials", "own_passkeys", "ALL"),
+            ("passkey_challenges", "passkey_challenge_isolation", "ALL"),
+        ]
     )
     assert found == expected
     for r in rows:
@@ -205,7 +215,7 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         " AS public_can_execute"
         " FROM pg_proc p WHERE p.prosecdef"
     )
-    assert len(rows) == 14  # 5 from V1.0 (0002), 9 from V1.1 (0008)
+    assert len(rows) == 17  # 5 (0002), 9 (0008), 2 passkey (0012), 1 inbound (0014)
     for row in rows:
         assert row["proconfig"] == ["search_path=pg_catalog, pg_temp"], row["name"]
         assert row["owner"] == "webhook_lookup", row["name"]
@@ -229,6 +239,9 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         ("SELECT * FROM lookup.notice_recipients('ten_x')", "worker"),
         ("SELECT * FROM lookup.chore_tenants()", "worker"),
         ("SELECT * FROM lookup.queue_stats()", "worker"),
+        ("SELECT * FROM lookup.get_passkey('\\x00'::bytea)", "app"),
+        ("SELECT lookup.use_passkey('\\x00'::bytea, 1)", "app"),
+        ("SELECT * FROM lookup.lookup_inbound_source('inb_x')", "app"),
     ],
 )
 async def test_each_function_has_exactly_one_caller_role(
@@ -426,3 +439,44 @@ async def test_due_tenants_looks_past_a_paused_endpoint(
         "SELECT next_attempt_at FROM delivery_jobs WHERE id = $1", ready
     )
     assert due_at == expected
+
+
+async def test_passkey_tables_enforce_rls_and_direct_update_is_denied(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    other_user = new_id("usr")
+    await owner.execute(
+        "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'h')",
+        other_user,
+        other_user.lower() + "@example.com",
+    )
+    await owner.execute(
+        "INSERT INTO passkey_credentials (credential_id, user_id, public_key, sign_count)"
+        " VALUES ($1, $2, $3, 1)",
+        b"cred-other",
+        other_user,
+        b"pk-other",
+    )
+    async with app.transaction():
+        await app.execute("SELECT set_config('app.user_id', $1, true)", seed.user)
+        assert await app.fetch("SELECT credential_id FROM passkey_credentials") == []
+    with pytest.raises(InsufficientPrivilegeError):
+        await app.execute("UPDATE passkey_credentials SET sign_count = 99")
+
+    # Login lookup still works without app.user_id via lookup functions.
+    async with app.transaction():
+        row = await app.fetchrow("SELECT * FROM lookup.get_passkey($1)", b"cred-other")
+        assert row is not None
+        assert row["user_id"] == other_user
+        await app.execute("SELECT lookup.use_passkey($1, 2)", b"cred-other")
+    assert (
+        await owner.fetchval(
+            "SELECT sign_count FROM passkey_credentials WHERE credential_id = $1", b"cred-other"
+        )
+        == 2
+    )
+
+
+async def test_app_cannot_read_inbound_source_ciphertext(app: asyncpg.Connection) -> None:
+    with pytest.raises(InsufficientPrivilegeError):
+        await app.fetch("SELECT ciphertext FROM inbound_sources")

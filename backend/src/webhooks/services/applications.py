@@ -1,7 +1,7 @@
 """Create, read, update, archive and list applications (routes 10-14, FR-APP-01)."""
 
 from webhooks.core.clock import Clock
-from webhooks.core.errors import NotFoundError
+from webhooks.core.errors import NotFoundError, PlanLimitError
 from webhooks.core.ids import new_id
 from webhooks.domain.applications import Application
 from webhooks.domain.endpoints import APPLICATION_ARCHIVED
@@ -18,6 +18,12 @@ class ApplicationService:
         now = self._clock.now()
         app = Application(new_id("app"), name, external_id, now, now)
         async with self._uow.begin(tenant_id=tenant_id) as repos:
+            tenant = await repos.tenants.get(tenant_id)
+            if tenant is not None and tenant.application_limit is not None:
+                locked = await repos.tenants.lock_for_limit(tenant_id)
+                limit = locked.application_limit if locked else tenant.application_limit
+                if limit is not None and await repos.applications.count_active() >= limit:
+                    raise PlanLimitError(f"Application limit of {limit} reached for this plan.")
             await repos.applications.add(app)  # ConflictError if the external ID is taken
         return app
 

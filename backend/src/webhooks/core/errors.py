@@ -133,3 +133,9 @@ class QuotaExceededError(WebhookError):
     """The application already has the maximum number of endpoints (FR-ING-04)."""
 
     code = "quota_exceeded"
+
+
+class PlanLimitError(WebhookError):
+    """The tenant's plan limit was reached for messages, applications or endpoints (FR-BIL-02)."""
+
+    code = "plan_limit"

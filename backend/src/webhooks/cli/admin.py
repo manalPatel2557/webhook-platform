@@ -4,6 +4,7 @@
     python -m webhooks.cli.admin check-secrets
     python -m webhooks.cli.admin verify-audit
     python -m webhooks.cli.admin set-endpoint-quota TENANT_ID APP_ID QUOTA
+    python -m webhooks.cli.admin set-plan TENANT_ID --plan PLAN [limits]
 
 Read WEBHOOK_OWNER_DATABASE_URL; maintain-partitions also WEBHOOK_RETENTION_DAYS (1-90,
 default 30, DR-08) and is safe to run any number of times. check-secrets (the restore test,
@@ -89,6 +90,44 @@ async def _set_endpoint_quota(tenant_id: str, app_id: str, quota: int) -> int:
     return 0 if found else 1
 
 
+async def _set_plan(
+    tenant_id: str,
+    plan: str,
+    messages: int | None,
+    applications: int | None,
+    endpoints: int | None,
+) -> int:
+    if not 1 <= len(plan) <= 32:
+        print("plan must be 1-32 characters")
+        return 2
+    for name, value in (
+        ("messages", messages),
+        ("applications", applications),
+        ("endpoints", endpoints),
+    ):
+        if value is not None and value < -1:
+            print(f"{name} must be >= 0 (or -1 for unlimited)")
+            return 2
+
+    def _norm(v: int | None) -> int | None:
+        return None if v is None or v == -1 else v
+
+    engine = create_async_engine(os.environ["WEBHOOK_OWNER_DATABASE_URL"])
+    try:
+        async with SqlUnitOfWork(engine).begin(tenant_id=tenant_id) as repos:
+            found = await repos.tenants.set_plan(
+                tenant_id,
+                plan=plan,
+                monthly_message_limit=_norm(messages),
+                application_limit=_norm(applications),
+                endpoint_limit=_norm(endpoints),
+            )
+    finally:
+        await engine.dispose()
+    print("plan updated" if found else "no such active tenant")
+    return 0 if found else 1
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m webhooks.cli.admin")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -102,6 +141,12 @@ def main(argv: list[str] | None = None) -> None:
     quota.add_argument("tenant_id")
     quota.add_argument("app_id")
     quota.add_argument("quota", type=int)
+    plan_cmd = commands.add_parser("set-plan", help="set a tenant's plan and limits (FR-BIL-02)")
+    plan_cmd.add_argument("tenant_id")
+    plan_cmd.add_argument("--plan", required=True)
+    plan_cmd.add_argument("--messages", type=int, default=None)
+    plan_cmd.add_argument("--applications", type=int, default=None)
+    plan_cmd.add_argument("--endpoints", type=int, default=None)
     args = parser.parse_args(argv)
     keys = config.key_settings() if args.command == "check-secrets" else []
     config.check(["WEBHOOK_OWNER_DATABASE_URL", *keys])  # FR-OPS-06
@@ -111,6 +156,18 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(asyncio.run(_verify_audit()))
     if args.command == "set-endpoint-quota":
         sys.exit(asyncio.run(_set_endpoint_quota(args.tenant_id, args.app_id, args.quota)))
+    if args.command == "set-plan":
+        sys.exit(
+            asyncio.run(
+                _set_plan(
+                    args.tenant_id,
+                    args.plan,
+                    args.messages,
+                    args.applications,
+                    args.endpoints,
+                )
+            )
+        )
     if args.interval > 0:
         asyncio.run(_maintain_loop(args.interval))
     else:

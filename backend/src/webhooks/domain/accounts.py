@@ -38,6 +38,10 @@ class Tenant:
     response_capture: bool
     created_at: datetime
     encrypt_payloads: bool = False  # FR-SEC-05: new message bodies are stored sealed
+    plan: str = "free"  # FR-BIL-02
+    monthly_message_limit: int | None = None
+    application_limit: int | None = None
+    endpoint_limit: int | None = None
 
 
 @dataclass(frozen=True)

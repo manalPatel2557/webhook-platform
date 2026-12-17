@@ -71,6 +71,7 @@ class EndpointCreate(Request):
     max_in_flight: MaxInFlight = 10
     rate_limit: RateLimit = None
     headers: Headers = None
+    ordered: bool = False  # FR-DEL-15: serialise deliveries per ordering key
 
     _filters = field_validator("filters")(_unique)
 
@@ -84,6 +85,7 @@ class EndpointPatch(Request):
     max_in_flight: MaxInFlight | None = None
     rate_limit: RateLimit = None  # null removes the limit
     headers: Headers = None  # replaces every custom header
+    ordered: bool | None = None
 
     _filters = field_validator("filters")(_unique)
 
@@ -111,6 +113,7 @@ class EndpointOut(BaseModel):
     max_in_flight: int
     rate_limit: int | None
     headers: dict[str, str]  # custom header names, each value shown as ******** (FR-END-08)
+    ordered: bool = False
 
 
 class EndpointPage(BaseModel):

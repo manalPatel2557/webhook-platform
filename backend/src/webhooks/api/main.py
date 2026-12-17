@@ -23,12 +23,14 @@ from webhooks.api.routes.v1 import (
     endpoints,
     event_types,
     health,
+    inbound,
     members,
     messages,
     metrics,
     portal,
     replay_tasks,
     tenant,
+    usage,
 )
 from webhooks.api.schemas.common import ErrorOut
 from webhooks.core import config
@@ -37,6 +39,7 @@ from webhooks.db.session import SqlUnitOfWork
 from webhooks.integrations.valkey import ValkeyRateLimiter
 from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.inbound import HmacInboundVerifier
 from webhooks.security.passwords import Argon2PasswordHasher
 from webhooks.security.signing import new_ed25519_key
 from webhooks.security.ssrf import Resolver, SsrfGuard, system_resolver
@@ -48,12 +51,14 @@ from webhooks.services.auth import AuthService
 from webhooks.services.endpoints import EndpointService
 from webhooks.services.event_types import EventTypeService
 from webhooks.services.health import HealthService
+from webhooks.services.inbound import InboundService
 from webhooks.services.ingestion import IngestionService
 from webhooks.services.logs import LogService
 from webhooks.services.members import MemberService
 from webhooks.services.portal import PortalService
 from webhooks.services.replay import ReplayService
 from webhooks.services.tenants import TenantService
+from webhooks.services.usage import UsageService
 
 
 def _cursor_key() -> bytes:
@@ -82,14 +87,19 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
         cipher = EnvelopeCipher(key_provider.from_env())
         app.state.endpoints = EndpointService(uow, guard, cipher, now, new_ed25519_key)
         app.state.ingestion = IngestionService(uow, now, cipher)
+        app.state.inbound = InboundService(
+            uow, cipher, HmacInboundVerifier(), app.state.ingestion, now
+        )
         app.state.logs = LogService(uow, cipher)
         app.state.replays = ReplayService(uow, now)
         app.state.members = MemberService(uow, now)
         app.state.audit = AuditService(uow)
         app.state.portal = PortalService(uow, now)
+        app.state.usage = UsageService(uow, now)
         valkey_url = os.environ.get("WEBHOOK_VALKEY_URL")  # FR-OPS-05; unset: no rate limits
         app.state.limiter = ValkeyRateLimiter(valkey_url) if valkey_url else None
         app.state.health = HealthService(uow)  # the API needs PostgreSQL only (FR-OPS-03)
+        app.state.clock = now
         app.state.cursors = Cursors(_cursor_key(), now)
         yield
         if app.state.limiter is not None:
@@ -119,6 +129,8 @@ def create_app(clock: Clock | None = None, resolve: Resolver = system_resolver) 
     app.include_router(audit.router)
     app.include_router(replay_tasks.router)
     app.include_router(portal.router)
+    app.include_router(usage.router)
+    app.include_router(inbound.router)
     app.include_router(metrics.router)
     return app
 

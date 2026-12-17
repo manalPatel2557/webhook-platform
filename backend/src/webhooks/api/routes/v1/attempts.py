@@ -4,7 +4,7 @@ and a live stream of an endpoint's attempts (FR-LOG-05, Server-Sent Events)."""
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -14,6 +14,7 @@ from pydantic import AwareDatetime
 from webhooks.api.dependencies import authorize, cursors
 from webhooks.api.pagination import Cursor, Cursors, Limit
 from webhooks.api.schemas.messages import AttemptOut, AttemptPage
+from webhooks.core.clock import Clock, SystemClock
 from webhooks.domain.accounts import Principal
 from webhooks.domain.logs import Attempt, AttemptStatus
 from webhooks.services.logs import LogService
@@ -82,17 +83,25 @@ POLL = 2.0  # seconds between reads; each read is its own short transaction (FR-
 STREAM_FOR = 300.0  # seconds; then the browser's EventSource reconnects on its own
 
 
+def _clock(request: Request) -> Clock:
+    clock: Clock = getattr(request.app.state, "clock", None) or SystemClock()
+    return clock
+
+
+ClockDep = Annotated[Clock, Depends(_clock)]
+
+
 @router.get(
     "/endpoints/{endpoint_id}/attempts/stream",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
 )
 async def stream_endpoint_attempts(
-    app: str, endpoint_id: str, request: Request, who: Reader, logs: Logs
+    app: str, endpoint_id: str, request: Request, who: Reader, logs: Logs, clock: ClockDep
 ) -> StreamingResponse:
     """Each new or changed attempt of the last 10 minutes as an SSE `data:` line, oldest
     first; a comment line every poll keeps proxies from closing the connection."""
-    since = datetime.now(UTC) - timedelta(minutes=10)
+    since = clock.now() - timedelta(minutes=10)
     await logs.endpoint_attempts(who.tenant_id, app, endpoint_id, None, since, 1, None)  # 404s
 
     async def events() -> AsyncIterator[str]:

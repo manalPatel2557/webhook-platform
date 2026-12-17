@@ -15,7 +15,7 @@ from webhooks.core.ids import new_id
 from webhooks.domain.logs import ReplayTask
 
 _PAGE = text(
-    "SELECT j.id, j.message_id, j.created_at FROM delivery_jobs j"
+    "SELECT j.id, j.message_id, j.created_at, j.ordering_key FROM delivery_jobs j"
     " WHERE j.endpoint_id = :endpoint AND j.status = ANY(CAST(:statuses AS text[]))"
     " AND j.created_at >= :since AND j.created_at < :until"
     " AND (CAST(:cursor_at AS timestamptz) IS NULL"
@@ -97,16 +97,19 @@ class SqlReplayTaskRepository:
             await self._conn.execute(
                 text(
                     "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
-                    " replay_of_job_id) SELECT current_setting('app.tenant_id'), r.id,"
-                    " r.message_id, :endpoint, 'pending', r.replay_of"
+                    " replay_of_job_id, ordering_key)"
+                    " SELECT current_setting('app.tenant_id'), r.id,"
+                    " r.message_id, :endpoint, 'pending', r.replay_of, r.ordering_key"
                     " FROM unnest(CAST(:ids AS text[]), CAST(:messages AS text[]),"
-                    " CAST(:replay_of AS text[])) AS r(id, message_id, replay_of)"
+                    " CAST(:replay_of AS text[]), CAST(:ordering_keys AS text[]))"
+                    " AS r(id, message_id, replay_of, ordering_key)"
                 ),
                 {
                     "endpoint": task.endpoint_id,
                     "ids": [new_id("job") for _ in rows],
                     "messages": [r.message_id for r in rows],
                     "replay_of": [r.id for r in rows],
+                    "ordering_keys": [r.ordering_key for r in rows],
                 },
             )
             last = rows[-1]

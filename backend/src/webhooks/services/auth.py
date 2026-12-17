@@ -110,13 +110,12 @@ class AuthService:
             raise UnauthenticatedError("Refresh token is missing or malformed.")
         async with self._uow.begin() as repos:
             used = await repos.sessions.use_refresh(hash_token(refresh_token))
+            if used is not None and used[2] == "ok":
+                return await self._new_session(repos, used[0], used[1])
         if used is None:
             raise UnauthenticatedError("Refresh token is unknown or expired.")
-        user_id, family, outcome = used
-        if outcome != "ok":  # the family is already revoked (committed above)
-            raise UnauthenticatedError("Refresh token was already used; sign in again.")
-        async with self._uow.begin() as repos:
-            return await self._new_session(repos, user_id, family)
+        # reuse: the family revocation above committed cleanly when the context exited
+        raise UnauthenticatedError("Refresh token was already used; sign in again.")
 
     def _webauthn(self) -> Passkeys:
         if self._passkeys is None:

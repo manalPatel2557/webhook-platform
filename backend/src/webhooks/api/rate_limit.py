@@ -20,6 +20,7 @@ _SENSITIVE = re.compile(
     r"^/v1/auth/(login|register|refresh|passkeys/login(/options)?)$"
     r"|^/v1/apps/[^/]+/portal-links$|^/portal/redeem$"
 )
+_INBOUND = re.compile(r"^/v1/in/([^/]+)$")
 
 
 def _limit(name: str, default: int) -> int:
@@ -28,10 +29,12 @@ def _limit(name: str, default: int) -> int:
 
 def buckets(request: Request) -> list[tuple[str, int]]:
     """(bucket, limit per minute) pairs this request counts against."""
-    ip = request.client.host if request.client else "unknown"
+    ip = (request.client.host if request.client and request.client.host else None) or "unknown"
     found = [(f"ip:{ip}", _limit("WEBHOOK_RATE_IP_PER_MIN", 600))]
     if _SENSITIVE.match(request.url.path):
         found.append((f"auth:{ip}", _limit("WEBHOOK_RATE_AUTH_PER_MIN", 20)))
+    if inbound := _INBOUND.match(request.url.path):
+        found.append((f"inb:{inbound.group(1)}", _limit("WEBHOOK_RATE_INBOUND_PER_MIN", 600)))
     auth = request.headers.get("authorization", "")
     token = auth[7:] if auth[:7].lower() == "bearer " else request.cookies.get(COOKIE, "")
     per_credential = _limit("WEBHOOK_RATE_KEY_PER_MIN", 1200)

@@ -12,6 +12,10 @@ class TenantOut(BaseModel):
     response_capture: bool  # FR-LOG-02: response excerpts are stored only when on
     created_at: Timestamp
     encrypt_payloads: bool  # FR-SEC-05: new message bodies are stored sealed when on
+    plan: str = "free"  # FR-BIL-02
+    monthly_message_limit: int | None = None
+    application_limit: int | None = None
+    endpoint_limit: int | None = None
 
 
 class TenantPatch(Request):

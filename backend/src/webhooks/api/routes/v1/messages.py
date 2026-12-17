@@ -1,15 +1,14 @@
 """Routes 27-29 and 32 (design C.8.6): send, list, show and replay messages."""
 
-import json
 from dataclasses import asdict
-from decimal import Decimal
-from typing import Annotated, NoReturn
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, ValidationError
 
 from webhooks.api.dependencies import authorize, cursors, request_id
+from webhooks.api.json_body import parse_json_body
 from webhooks.api.pagination import Cursor, Cursors, Limit
 from webhooks.api.schemas.messages import (
     DeliveryOut,
@@ -23,7 +22,6 @@ from webhooks.api.schemas.messages import (
     ReplayedJob,
     ReplayRequest,
 )
-from webhooks.core.errors import BadRequestError, PayloadTooLargeError
 from webhooks.domain.accounts import Principal
 from webhooks.domain.event_types import NAME
 from webhooks.domain.logs import MessageFilter, MessageStatus
@@ -73,29 +71,6 @@ def _replays(request: Request) -> ReplayService:
 Replays = Annotated[ReplayService, Depends(_replays)]
 
 
-def _no_constants(name: str) -> NoReturn:
-    raise ValueError(f"{name} is not JSON")
-
-
-def _no_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    found = dict(pairs)
-    if len(found) != len(pairs):
-        raise ValueError("duplicate key")
-    return found
-
-
-MAX_DEPTH = 64  # C.8.1, T20
-
-
-def _too_deep(value: object, depth: int = 1) -> bool:
-    if depth > MAX_DEPTH:
-        return True
-    children = (
-        value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
-    )
-    return any(_too_deep(child, depth + 1) for child in children)
-
-
 # The body is parsed here, not by FastAPI, so decimals keep their digits (DB-07); the
 # contract still documents it.
 _BODY = {
@@ -117,25 +92,13 @@ async def send_message(
 ) -> MessageAccepted:
     raw = await request.body()
     # shortcut: the whole body is read before this check; the proxy caps it first (M7)
-    if len(raw) > MAX_REQUEST_BYTES:
-        raise PayloadTooLargeError(f"The request is above {MAX_REQUEST_BYTES} bytes.")
-    try:
-        parsed = json.loads(
-            raw,
-            parse_float=Decimal,
-            parse_constant=_no_constants,
-            object_pairs_hook=_no_duplicates,
-        )
-    except (ValueError, RecursionError):  # RecursionError: nesting deep enough to break json
-        raise BadRequestError("Request body is not valid JSON.") from None
-    if _too_deep(parsed):
-        raise BadRequestError(f"Request body is nested deeper than {MAX_DEPTH} levels.")
+    parsed = parse_json_body(raw, MAX_REQUEST_BYTES)
     try:
         body = MessageCreate.model_validate(parsed)
     except ValidationError as e:
         raise RequestValidationError(e.errors()) from None
     accepted, replayed = await service.send(
-        who.tenant_id, app, body.event_type, body.data, idempotency_key
+        who.tenant_id, app, body.event_type, body.data, idempotency_key, body.ordering_key
     )
     request.state.message_id = accepted.id  # for the request's log line (NFR-OBS-02)
     if replayed:

@@ -9,6 +9,7 @@ import json
 import logging
 import random
 from collections.abc import Callable
+from datetime import UTC
 
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
@@ -213,6 +214,9 @@ class DeliveryService:
                 return retried and await repos.jobs.attempt_finished(lease, started)
             if await repos.jobs.finish_attempt(lease, started, outcome) != 1:
                 raise AttemptMissingError("No open attempt for this lease.")  # rolls back
+            await repos.usage.record_attempt(
+                now.astimezone(UTC).date(), lease.size if outcome.error is None else 0
+            )
             if decision.status is JobStatus.DEAD:
                 await repos.notices.fold(lease.endpoint_id, dead=1)  # FR-END-06
             if counts_for_breaker(outcome):

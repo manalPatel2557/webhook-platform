@@ -7,7 +7,14 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
   const reload = useCallback(() => {
-    load().then(setData, (e: ApiError) => setError(e.message));
+    setError("");
+    load().then(
+      (value) => {
+        setData(value);
+        setError("");
+      },
+      (e: ApiError) => setError(e.message),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   useEffect(reload, [reload]);

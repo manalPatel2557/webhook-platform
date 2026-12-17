@@ -30,7 +30,12 @@ _LOCK_ENDPOINTS = text(
     "   AND EXISTS (SELECT 1 FROM delivery_jobs d"
     "     WHERE d.tenant_id = e.tenant_id AND d.endpoint_id = e.id"
     "     AND ((d.status IN ('pending', 'retrying') AND d.next_attempt_at <= now())"
-    "       OR (d.status = 'in_flight' AND d.lease_until < now() AND d.attempt_count < 10))))"
+    "       OR (d.status = 'in_flight' AND d.lease_until < now() AND d.attempt_count < 10))"
+    "     AND (NOT e.ordered OR NOT EXISTS (SELECT 1 FROM delivery_jobs earlier"
+    "       WHERE earlier.tenant_id = d.tenant_id AND earlier.endpoint_id = d.endpoint_id"
+    "         AND COALESCE(earlier.ordering_key, '') = COALESCE(d.ordering_key, '')"
+    "         AND earlier.status IN ('pending', 'retrying', 'in_flight')"
+    "         AND (earlier.created_at, earlier.seq) < (d.created_at, d.seq)))))"
     "   OR EXISTS (SELECT 1 FROM delivery_jobs d"
     "     WHERE d.tenant_id = e.tenant_id AND d.endpoint_id = e.id"
     "     AND d.status = 'in_flight' AND d.lease_until < now()"
@@ -67,7 +72,7 @@ _SETTLE = text(
 # taken-over leases, and move every locked endpoint to the back of the rotation (DB-13).
 _LEASE = text(
     "WITH budget AS ("
-    " SELECT e.tenant_id, e.id AS endpoint_id,"
+    " SELECT e.tenant_id, e.id AS endpoint_id, e.ordered,"
     " LEAST(:per_endpoint_cap,"
     "   CASE WHEN e.gate_closed_at IS NOT NULL OR e.breaker_state <> 'closed' THEN 1"
     "   ELSE e.max_in_flight END"
@@ -91,8 +96,13 @@ _LEASE = text(
     "   WHERE j.tenant_id = b.tenant_id AND j.endpoint_id = b.endpoint_id"
     "   AND ((j.status IN ('pending', 'retrying') AND j.next_attempt_at <= now())"
     "     OR (j.status = 'in_flight' AND j.lease_until < now() AND j.attempt_count < 10))"
+    "   AND (NOT b.ordered OR NOT EXISTS (SELECT 1 FROM delivery_jobs earlier"
+    "     WHERE earlier.tenant_id = j.tenant_id AND earlier.endpoint_id = j.endpoint_id"
+    "       AND COALESCE(earlier.ordering_key, '') = COALESCE(j.ordering_key, '')"
+    "       AND earlier.status IN ('pending', 'retrying', 'in_flight')"
+    "       AND (earlier.created_at, earlier.seq) < (j.created_at, j.seq)))"
     "   ORDER BY j.next_attempt_at, j.id LIMIT GREATEST(b.slots, 0)"
-    "   FOR NO KEY UPDATE SKIP LOCKED) p),"
+    "   FOR NO KEY UPDATE OF j SKIP LOCKED) p),"
     " leased AS ("
     " UPDATE delivery_jobs j SET status = 'in_flight', lease_owner = :worker,"
     " lease_until = now() + :lease, fencing_token = j.fencing_token + 1, updated_at = now()"
@@ -261,10 +271,13 @@ class SqlJobRepository:
         await self._conn.execute(
             text(
                 "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
-                " replay_of_job_id) SELECT current_setting('app.tenant_id'), r.id, :message,"
-                " r.endpoint_id, 'pending', r.replay_of FROM unnest(CAST(:ids AS text[]),"
-                " CAST(:endpoints AS text[]), CAST(:replay_of AS text[]))"
-                " AS r(id, endpoint_id, replay_of)"
+                " replay_of_job_id, ordering_key)"
+                " SELECT current_setting('app.tenant_id'), r.id, :message,"
+                " r.endpoint_id, 'pending', r.replay_of, m.ordering_key"
+                " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]),"
+                " CAST(:replay_of AS text[])) AS r(id, endpoint_id, replay_of)"
+                " JOIN messages m ON m.tenant_id = current_setting('app.tenant_id')"
+                " AND m.id = :message"
             ),
             {
                 "message": message_id,

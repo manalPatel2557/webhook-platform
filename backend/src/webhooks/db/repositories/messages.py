@@ -73,14 +73,19 @@ class SqlIngestionRepository:
         )
 
     async def add_message(
-        self, application_id: str, accepted: Accepted, body: bytes, sealed: SealedSecret | None
+        self,
+        application_id: str,
+        accepted: Accepted,
+        body: bytes,
+        sealed: SealedSecret | None,
+        ordering_key: str | None = None,
     ) -> None:
         await self._conn.execute(
             text(
                 "INSERT INTO messages (tenant_id, id, application_id, event_type, body,"
-                " body_size, created_at, body_nonce, body_wrapped_key, body_key_id)"
+                " body_size, ordering_key, created_at, body_nonce, body_wrapped_key, body_key_id)"
                 " VALUES (current_setting('app.tenant_id'), :id, :app, :event_type, :body,"
-                " :size, :at, :nonce, :wrapped, :key_id)"
+                " :size, :ordering_key, :at, :nonce, :wrapped, :key_id)"
             ),
             {
                 "id": accepted.id,
@@ -88,6 +93,7 @@ class SqlIngestionRepository:
                 "event_type": accepted.event_type,
                 "body": sealed.ciphertext if sealed else body,
                 "size": len(body),  # the plaintext size (FR-LOG-06), sealed or not
+                "ordering_key": ordering_key,
                 "at": accepted.created_at,
                 "nonce": sealed.nonce if sealed else None,
                 "wrapped": sealed.wrapped_data_key if sealed else None,
@@ -95,20 +101,28 @@ class SqlIngestionRepository:
             },
         )
 
-    async def add_jobs(self, message_id: str, endpoint_ids: list[str], due_at: datetime) -> None:
+    async def add_jobs(
+        self,
+        message_id: str,
+        endpoint_ids: list[str],
+        due_at: datetime,
+        ordering_key: str | None = None,
+    ) -> None:
         if not endpoint_ids:
             return
         await self._conn.execute(
             text(
                 "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
-                " next_attempt_at) SELECT current_setting('app.tenant_id'), j.id, :message,"
-                " j.endpoint_id, 'pending', :due FROM unnest(CAST(:ids AS text[]),"
-                " CAST(:endpoints AS text[])) AS j(id, endpoint_id)"
+                " ordering_key, next_attempt_at) SELECT current_setting('app.tenant_id'), j.id,"
+                " :message, j.endpoint_id, 'pending', :ordering_key, :due"
+                " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]))"
+                " AS j(id, endpoint_id)"
             ),
             {
                 "message": message_id,
                 "ids": [new_id("job") for _ in endpoint_ids],
                 "endpoints": endpoint_ids,
+                "ordering_key": ordering_key,
                 "due": due_at,
             },
         )

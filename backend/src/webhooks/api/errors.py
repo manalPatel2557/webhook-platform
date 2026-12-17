@@ -41,6 +41,7 @@ STATUS = {
     "https_required": 422,
     "validation_failed": 422,
     "rate_limited": 429,  # with Retry-After (FR-OPS-05)
+    "plan_limit": 429,  # tenant plan limit reached (FR-BIL-02)
     "internal_error": 500,
     "unavailable": 503,
 }

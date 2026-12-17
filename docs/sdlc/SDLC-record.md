@@ -3981,6 +3981,9 @@ flowchart LR
 | T34 | E | Containers | Shell or extra binaries exploited inside a compromised runtime container | Distroless non-root runtime, read-only rootfs, all capabilities dropped (NFR-SEC-10) | Image and compose checks |
 | T35 | T | Build | Tampered or unverified release images and unpinned base layers | Pinned base digests and lockfiles, Syft SBOM, cosign signature verification (NFR-SEC-11) | Release workflow |
 | T36 | E, I | API | Regression exposing injection, auth bypass or error leaks at runtime | OWASP ZAP dynamic API scan against `openapi.json` (NFR-SEC-12) | CI security job |
+| T37 | S | Inbound (V2 S3) | Spoofed or unsigned request on unauthenticated `POST /v1/in/{source_id}` | `standard_v1` / `hmac_sha256` constant-time HMAC check before JSON parsing; sealed source secret opened outside transaction (FR-INB-02) | `test_inbound.py`, `test_rls_and_lookups.py` |
+| T38 | T, R | Inbound (V2 S3) | Replayed or stale webhook accepted as new event | 5-minute timestamp window enforced (`401` outside); 24 h source-scoped idempotency deduplication (FR-INB-02, FR-INB-03) | `test_inbound.py`, `unit/security/test_inbound.py` |
+| T39 | D | Inbound (V2 S3) | Unauthenticated flood or oversized/non-JSON payload on `POST /v1/in/{source_id}` | Per-source (`inb:{id}`) and per-IP rate limits (`429`); 415 for non-JSON; 256 KiB cap (`413`) before signature/DB lookup (FR-INB-01) | `test_inbound.py`, `test_rate_limit.py` |
 
 #### C.9.3 Coverage by STRIDE category
 

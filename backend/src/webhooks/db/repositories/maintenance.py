@@ -65,7 +65,10 @@ _GONE_APPLICATIONS = text(
 _TENANT_ROWS = [
     text(
         "DELETE FROM delivery_attempts WHERE (tenant_id, id, started_at) IN ("
-        " SELECT tenant_id, id, started_at FROM delivery_attempts LIMIT 5000)"
+        " SELECT a.tenant_id, a.id, a.started_at FROM delivery_attempts a"
+        " WHERE NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+        "  WHERE j.tenant_id = a.tenant_id AND j.id = a.job_id AND j.status = 'in_flight')"
+        " LIMIT 5000)"
     ),
     text(
         "DELETE FROM delivery_jobs WHERE (tenant_id, id) IN ("
@@ -84,6 +87,10 @@ _TENANT_ROWS = [
         "DELETE FROM endpoints WHERE (tenant_id, id) IN ("
         " SELECT tenant_id, id FROM endpoints e WHERE NOT EXISTS (SELECT 1 FROM delivery_jobs j"
         "  WHERE j.tenant_id = e.tenant_id AND j.endpoint_id = e.id) LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM inbound_sources WHERE (tenant_id, id) IN ("
+        " SELECT tenant_id, id FROM inbound_sources LIMIT 5000)"
     ),
     text(
         "DELETE FROM applications WHERE (tenant_id, id) IN ("
@@ -108,6 +115,10 @@ _TENANT_ROWS = [
     text(
         "DELETE FROM memberships WHERE (tenant_id, user_id) IN ("
         " SELECT tenant_id, user_id FROM memberships LIMIT 5000)"
+    ),
+    text(
+        "DELETE FROM daily_usage WHERE (tenant_id, usage_date) IN ("
+        " SELECT tenant_id, usage_date FROM daily_usage LIMIT 5000)"
     ),
 ]
 

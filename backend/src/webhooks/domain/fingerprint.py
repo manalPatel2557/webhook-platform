@@ -11,8 +11,16 @@ import json
 from decimal import Decimal
 
 
-def fingerprint(application_id: str, event_type: str, data: dict[str, object]) -> str:
-    return hashlib.sha256(canonical_json([application_id, event_type, data])).hexdigest()
+def fingerprint(
+    application_id: str,
+    event_type: str,
+    data: dict[str, object],
+    ordering_key: str | None = None,
+) -> str:
+    payload: list[object] = [application_id, event_type, data]
+    if ordering_key is not None:
+        payload.append(ordering_key)
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
 def canonical_json(value: object) -> bytes:

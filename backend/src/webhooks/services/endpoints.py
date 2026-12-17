@@ -14,7 +14,12 @@ import json
 import secrets
 
 from webhooks.core.clock import Clock
-from webhooks.core.errors import NotFoundError, QuotaExceededError, UnknownEventTypeError
+from webhooks.core.errors import (
+    NotFoundError,
+    PlanLimitError,
+    QuotaExceededError,
+    UnknownEventTypeError,
+)
 from webhooks.core.ids import new_id
 from webhooks.domain.accounts import Principal
 from webhooks.domain.audit import AuditEvent
@@ -72,6 +77,7 @@ class EndpointService:
         max_in_flight: int = MAX_IN_FLIGHT,
         rate_limit: int | None = None,
         headers: dict[str, str] | None = None,
+        ordered: bool = False,
     ) -> Endpoint:
         await self._guard.check(url)
         now, endpoint_id = self._clock.now(), new_id("ep")
@@ -82,6 +88,12 @@ class EndpointService:
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app_id = await self._app_id(repos, app_ref)
             await self._known_types(repos, filters)
+            tenant = await repos.tenants.get(tenant_id)
+            if tenant is not None and tenant.endpoint_limit is not None:
+                locked = await repos.tenants.lock_for_limit(tenant_id)
+                limit = locked.endpoint_limit if locked else tenant.endpoint_limit
+                if limit is not None and await repos.endpoints.count_tenant_active() >= limit:
+                    raise PlanLimitError(f"Endpoint limit of {limit} reached for this plan.")
             count, quota = await repos.endpoints.count_locked(app_id)
             if count >= quota:  # FR-END-07
                 raise QuotaExceededError(f"This application can have {quota} endpoints.")
@@ -102,6 +114,7 @@ class EndpointService:
                 max_in_flight,
                 rate_limit,
                 sorted(headers or {}),
+                ordered,
             )
             await repos.endpoints.add(endpoint, sealed_headers)
             await repos.secrets.add_version(endpoint_id, SecretVersion(1, "v1", sealed, now, None))
@@ -130,6 +143,7 @@ class EndpointService:
         set_rate_limit: bool = False,
         headers: dict[str, str] | None = None,
         set_headers: bool = False,
+        ordered: bool | None = None,
     ) -> Endpoint:
         """`set_headers` replaces all custom headers with `headers` (None removes them)."""
         if url is not None:
@@ -152,6 +166,7 @@ class EndpointService:
                 set_rate_limit=set_rate_limit,
                 headers=sealed_headers,
                 header_names=sorted(headers or {}) if set_headers else None,
+                ordered=ordered,
             )
             return await self._get(repos, app_ref, endpoint_id)
 

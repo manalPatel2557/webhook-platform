@@ -9,6 +9,8 @@ with payload encryption on (FR-SEC-05) has the body sealed before the transactio
 no transaction waits on the key provider.
 """
 
+from datetime import UTC
+
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
     BadRequestError,
@@ -16,6 +18,7 @@ from webhooks.core.errors import (
     IdempotencyConflictError,
     NotFoundError,
     PayloadTooLargeError,
+    PlanLimitError,
     UnknownEventTypeError,
 )
 from webhooks.core.ids import new_id
@@ -25,6 +28,7 @@ from webhooks.domain.payload_envelope import build_envelope
 from webhooks.domain.ports import SecretCipher, UnitOfWork
 from webhooks.domain.secrets import body_context
 from webhooks.domain.subscriptions import matches
+from webhooks.domain.usage import utc_month_bounds
 from webhooks.services.json_schema import schema_errors
 
 
@@ -41,6 +45,7 @@ class IngestionService:
         event_type: str,
         data: dict[str, object],
         idempotency_key: str | None,
+        ordering_key: str | None = None,
     ) -> tuple[Accepted, bool]:
         """The 202 answer, and whether it is a replay of an earlier request with the key."""
         now = self._clock.now()
@@ -73,7 +78,7 @@ class IngestionService:
             matched = [e.id for e in endpoints if any(matches(f, event_type) for f in e.filters)]
             accepted = Accepted(message_id, event_type, now, len(matched))
             if idempotency_key is not None:
-                digest = bytes.fromhex(fingerprint(app.id, event_type, data))
+                digest = bytes.fromhex(fingerprint(app.id, event_type, data, ordering_key))
                 if not await repos.ingestion.claim_idempotency_key(
                     idempotency_key, digest, accepted, now + IDEMPOTENCY_TTL
                 ):
@@ -86,6 +91,16 @@ class IngestionService:
                             "This Idempotency-Key was used for a different message."
                         )
                     return record.response, True
-            await repos.ingestion.add_message(app.id, accepted, body, sealed)
-            await repos.ingestion.add_jobs(accepted.id, matched, now)
+            if tenant is not None and tenant.monthly_message_limit is not None:
+                locked = await repos.tenants.lock_for_limit(tenant_id)
+                limit = locked.monthly_message_limit if locked else tenant.monthly_message_limit
+                if limit is not None:
+                    start, end = utc_month_bounds(now.astimezone(UTC))
+                    if await repos.usage.month_messages(start, end) >= limit:
+                        raise PlanLimitError(
+                            f"Monthly message limit of {limit} reached for this plan."
+                        )
+            await repos.ingestion.add_message(app.id, accepted, body, sealed, ordering_key)
+            await repos.ingestion.add_jobs(accepted.id, matched, now, ordering_key)
+            await repos.usage.record_message(now.astimezone(UTC).date())
         return accepted, False

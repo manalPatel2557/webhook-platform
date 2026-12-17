@@ -18,6 +18,7 @@ from webhooks.db.repositories.applications import SqlApplicationRepository
 from webhooks.db.repositories.audit import SqlAuditLog
 from webhooks.db.repositories.endpoints import SqlEndpointRepository
 from webhooks.db.repositories.event_types import SqlEventTypeRepository
+from webhooks.db.repositories.inbound import SqlInboundSourceRepository
 from webhooks.db.repositories.invitations import SqlInvitationRepository
 from webhooks.db.repositories.jobs import SqlJobRepository
 from webhooks.db.repositories.logs import SqlLogRepository
@@ -31,6 +32,7 @@ from webhooks.db.repositories.replay_tasks import SqlReplayTaskRepository
 from webhooks.db.repositories.secrets import SqlSecretRepository
 from webhooks.db.repositories.sessions import SqlSessionRepository
 from webhooks.db.repositories.tenants import SqlTenantRepository
+from webhooks.db.repositories.usage import SqlUsageRepository
 from webhooks.db.repositories.users import SqlUserRepository
 
 
@@ -55,6 +57,8 @@ class SqlRepositories:
         self.notices = SqlNoticeRepository(conn)
         self.portal = SqlPortalRepository(conn)
         self.passkeys = SqlPasskeyRepository(conn)
+        self.usage = SqlUsageRepository(conn)
+        self.inbound = SqlInboundSourceRepository(conn)
 
 
 # deadlock_detected, lock_not_available (lock_timeout): C.5.6 retries the transaction

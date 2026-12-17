@@ -22,7 +22,8 @@ class SqlTenantRepository:
         row = (
             await self._conn.execute(
                 text(
-                    "SELECT id, name, status, response_capture, created_at, encrypt_payloads"
+                    "SELECT id, name, status, response_capture, created_at, encrypt_payloads,"
+                    " plan, monthly_message_limit, application_limit, endpoint_limit"
                     " FROM tenants WHERE id = :id"
                 ),
                 {"id": tenant_id},
@@ -36,10 +37,49 @@ class SqlTenantRepository:
                 row.response_capture,
                 row.created_at,
                 row.encrypt_payloads,
+                row.plan,
+                row.monthly_message_limit,
+                row.application_limit,
+                row.endpoint_limit,
             )
             if row
             else None
         )
+
+    async def lock_for_limit(self, tenant_id: str) -> Tenant | None:
+        """Serialise limit checks per tenant via transaction-scoped advisory lock (FR-BIL-02)."""
+        await self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"plan:{tenant_id}"},
+        )
+        return await self.get(tenant_id)
+
+    async def set_plan(
+        self,
+        tenant_id: str,
+        *,
+        plan: str,
+        monthly_message_limit: int | None,
+        application_limit: int | None,
+        endpoint_limit: int | None,
+    ) -> bool:
+        result = await self._conn.execute(
+            text(
+                "UPDATE tenants SET plan = :plan,"
+                " monthly_message_limit = :msg_limit,"
+                " application_limit = :app_limit,"
+                " endpoint_limit = :ep_limit"
+                " WHERE id = :id AND status <> 'deleted'"
+            ),
+            {
+                "id": tenant_id,
+                "plan": plan,
+                "msg_limit": monthly_message_limit,
+                "app_limit": application_limit,
+                "ep_limit": endpoint_limit,
+            },
+        )
+        return result.rowcount == 1
 
     async def update_settings(
         self,

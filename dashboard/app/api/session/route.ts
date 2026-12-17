@@ -15,10 +15,17 @@ function sameOrigin(req: NextRequest): boolean {
 
 export async function POST(req: NextRequest): Promise<Response> {
   if (!sameOrigin(req)) return Response.json({ error: { message: "Missing x-dashboard header." } }, { status: 403 });
-  const { mode, ...body } = (await req.json()) as { mode: keyof typeof ROUTES } & Record<string, unknown>;
-  const res = await fetch(`${API_URL}/v1/auth/${ROUTES[mode] ?? "login"}`, {
+  const { mode, ...body } = (await req.json()) as { mode: string } & Record<string, unknown>;
+  const target = Object.hasOwn(ROUTES, mode) ? ROUTES[mode as keyof typeof ROUTES] : undefined;
+  if (!target) {
+    return Response.json({ error: { code: "bad_request", message: "Unknown session mode." } }, { status: 400 });
+  }
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const clientIp = req.headers.get("x-forwarded-for");
+  if (clientIp) headers["x-forwarded-for"] = clientIp;
+  const res = await fetch(`${API_URL}/v1/auth/${target}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-forwarded-for": req.headers.get("x-forwarded-for") ?? "" },
+    headers,
     body: JSON.stringify(body),
   });
   const data = await res.json();

@@ -57,6 +57,11 @@ def body_context(tenant_id: str, message_id: str) -> bytes:
     return f"{tenant_id}/{message_id}/body".encode()
 
 
+def inbound_context(tenant_id: str, source_id: str) -> bytes:
+    """Associated data of an inbound source's sealed verification secret (FR-INB-02)."""
+    return f"{tenant_id}/{source_id}/inbound".encode()
+
+
 def format_secret(secret: bytes) -> str:
     return PREFIX + base64.b64encode(secret).decode()
 

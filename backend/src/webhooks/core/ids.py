@@ -26,7 +26,8 @@ Prefix = Literal[
     "ps",
     "fam",
     "pkc",
-]  # req: C.8.1; inv, rpl, pl, ps, fam: V1.1; pkc: passkey challenges
+    "inb",
+]  # req: C.8.1; inv, rpl, pl, ps, fam: V1.1; pkc: passkey challenges; inb: inbound sources
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I, L, O, U
 

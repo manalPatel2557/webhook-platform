@@ -56,6 +56,7 @@ async def create_endpoint(
         body.max_in_flight,
         body.rate_limit,
         body.headers,
+        body.ordered,
     )
     response.headers["Location"] = f"/v1/apps/{created.application_id}/endpoints/{created.id}"
     return _out(created)
@@ -93,6 +94,7 @@ async def update_endpoint(
         set_rate_limit="rate_limit" in body.model_fields_set,
         headers=body.headers,
         set_headers="headers" in body.model_fields_set,
+        ordered=body.ordered,
     )
     return _out(updated)
 

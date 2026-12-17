@@ -104,11 +104,18 @@ async def test_deleted_endpoints_and_archived_apps_go_once_nothing_refers_to_the
 async def test_a_send_in_flight_holds_the_tenant_in_deleting(
     owner: asyncpg.Connection, uow: SqlUnitOfWork, shop: Shop
 ) -> None:
+    from .conftest import OK, _worker
+
     await _endpoint(owner, shop, 2)
+    w = _worker(uow)
+    [lease, _second] = await w.claim(shop.tenant)
+    started = await w.start(lease)
+    assert started is not None
     await owner.execute(
-        "UPDATE delivery_jobs SET status = 'in_flight', lease_owner = 'w', lease_until = now()"
-        " WHERE id = (SELECT min(id) FROM delivery_jobs WHERE tenant_id = $1)",
+        "UPDATE delivery_jobs SET status = 'cancelled', finished_at = now(),"
+        " lease_owner = NULL, lease_until = NULL WHERE tenant_id = $1 AND id <> $2",
         shop.tenant,
+        lease.job_id,
     )
     await owner.execute(
         "UPDATE tenants SET status = 'deleting', deletion_requested_at = now() WHERE id = $1",
@@ -118,14 +125,17 @@ async def test_a_send_in_flight_holds_the_tenant_in_deleting(
     await service.run_once()
     assert await _count(owner, "delivery_jobs", shop.tenant) == 1
     assert (
+        await owner.fetchval(
+            "SELECT count(*) FROM delivery_attempts WHERE tenant_id = $1", shop.tenant
+        )
+        == 1
+    )
+    assert (
         await owner.fetchval("SELECT status FROM tenants WHERE id = $1", shop.tenant) == "deleting"
     )
+    # The open attempt is still intact so RECORD commits cleanly after maintenance ran.
+    assert await w.record(lease, started, OK)
 
-    await owner.execute(
-        "UPDATE delivery_jobs SET status = 'succeeded', finished_at = now(),"
-        " lease_owner = NULL, lease_until = NULL WHERE tenant_id = $1",
-        shop.tenant,
-    )
     await service.run_once()
     row = await owner.fetchrow("SELECT name, status FROM tenants WHERE id = $1", shop.tenant)
     assert (row["name"], row["status"]) == (None, "deleted")

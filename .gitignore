@@ -15,6 +15,10 @@ htmlcov/
 .env
 *.key
 secrets/
+certs/
+*.tfstate
+*.tfstate.*
+tools/load-tests/results/
 
 # Editors and OS
 .idea/

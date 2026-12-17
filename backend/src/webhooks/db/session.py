@@ -26,6 +26,7 @@ from webhooks.db.repositories.maintenance import SqlMaintenanceRepository
 from webhooks.db.repositories.memberships import SqlMembershipRepository
 from webhooks.db.repositories.messages import SqlIngestionRepository
 from webhooks.db.repositories.notices import SqlNoticeRepository
+from webhooks.db.repositories.outbox import SqlOutboxRepository
 from webhooks.db.repositories.passkeys import SqlPasskeyRepository
 from webhooks.db.repositories.portal import SqlPortalRepository
 from webhooks.db.repositories.replay_tasks import SqlReplayTaskRepository
@@ -55,6 +56,7 @@ class SqlRepositories:
         self.invitations = SqlInvitationRepository(conn)
         self.replay_tasks = SqlReplayTaskRepository(conn)
         self.notices = SqlNoticeRepository(conn)
+        self.outbox = SqlOutboxRepository(conn)
         self.portal = SqlPortalRepository(conn)
         self.passkeys = SqlPasskeyRepository(conn)
         self.usage = SqlUsageRepository(conn)
@@ -94,3 +96,22 @@ class SqlUnitOfWork:
                     "The transaction was rolled back; retry it."
                 ) from error
             raise
+
+    @asynccontextmanager
+    async def advisory_lock(self, name: str) -> AsyncIterator[bool]:
+        """Hold a non-blocking session-level advisory lock on one pinned connection."""
+        # AUTOCOMMIT: the session-level lock must not keep a transaction open (FR-DEL-14)
+        async with self._engine.connect() as raw:
+            conn = await raw.execution_options(isolation_level="AUTOCOMMIT")
+            acquired = bool(
+                await conn.scalar(
+                    text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": name}
+                )
+            )
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    await conn.execute(
+                        text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": name}
+                    )

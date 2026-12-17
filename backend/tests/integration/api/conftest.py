@@ -20,7 +20,12 @@ from ..conftest import _url
 PASSWORD = "correct horse battery"
 
 # Fake DNS for endpoint URL checks: tests never touch the network
-DNS = {"hooks.example.com": ["93.184.216.34"], "internal.example.com": ["10.0.0.5"]}
+DNS = {
+    "hooks.example.com": ["93.184.216.34"],
+    "s3.example.com": ["93.184.216.35"],
+    "kafka.example.com": ["93.184.216.36"],
+    "internal.example.com": ["10.0.0.5"],
+}
 
 
 async def fake_resolve(host: str, port: int) -> list[str]:

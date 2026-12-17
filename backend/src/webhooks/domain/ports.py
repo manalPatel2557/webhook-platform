@@ -7,7 +7,7 @@ records are designed against real use. `Clock` is in core.
 
 import builtins
 from collections.abc import Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
@@ -25,9 +25,10 @@ from webhooks.domain.logs import (
     MessageDetail,
     MessageFilter,
     MessageSummary,
+    ReplayPage,
     ReplayTask,
 )
-from webhooks.domain.messages import Accepted, IdempotencyRecord
+from webhooks.domain.messages import Accepted, IdempotencyRecord, JobSpec, OutboxEntry
 from webhooks.domain.notices import Notice
 from webhooks.domain.portal import PortalSession
 from webhooks.domain.secrets import SealedSecret, SecretVersion
@@ -175,8 +176,11 @@ class ApplicationRepository(Protocol):
 
 
 class EventTypeRepository(Protocol):
-    async def add(self, event_type: EventType) -> None:
-        """Raises ConflictError if the name exists, archived or not."""
+    async def add(self, event_type: EventType) -> tuple[EventType, bool]:
+        """Insert or restore an archived event type; returns `(stored, restored)`.
+
+        Raises ConflictError if an active event type with the same name exists.
+        """
         ...
 
     async def list(self, limit: int, after: After, include_archived: bool) -> list[EventType]: ...
@@ -209,7 +213,12 @@ class EventTypeRepository(Protocol):
 class EndpointRepository(Protocol):
     """Deleted endpoints are invisible to every method except the bulk disable."""
 
-    async def add(self, endpoint: Endpoint, headers: SealedSecret | None = None) -> None: ...
+    async def add(
+        self,
+        endpoint: Endpoint,
+        headers: SealedSecret | None = None,
+        destination: SealedSecret | None = None,
+    ) -> None: ...
 
     async def disable_every(self, reason: str) -> builtins.list[str]:
         """Every enabled endpoint of the tenant in context; their IDs (DB-17)."""
@@ -242,6 +251,8 @@ class EndpointRepository(Protocol):
         headers: SealedSecret | None = None,
         header_names: builtins.list[str] | None = None,
         ordered: bool | None = None,
+        transform: dict[str, Any] | None = None,
+        set_transform: bool = False,
     ) -> None:
         """Change what is given; `filters` replaces the whole list. `header_names` not None
         replaces the custom headers with `headers` (None and [] remove them, FR-END-08)."""
@@ -311,6 +322,10 @@ class IngestionRepository(Protocol):
         endpoint_ids: list[str],
         due_at: datetime,
         ordering_key: str | None = None,
+        specs: list[JobSpec] | None = None,
+        traceparent: str | None = None,
+        *,
+        write_outbox: bool = False,
     ) -> None: ...
 
 
@@ -412,6 +427,10 @@ class JobRepository(Protocol):
         """The only way a job becomes in_flight."""
         ...
 
+    async def claim_job(self, tenant_id: str, job_id: str, worker_id: str) -> Lease | None:
+        """Fenced claim of one queued job (NFR-SCAL-02 Kafka path); None if not claimable."""
+        ...
+
     async def start_attempt(self, lease: Lease, worker_id: str) -> Started | None: ...
 
     async def renew(self, lease: Lease) -> bool: ...
@@ -435,9 +454,12 @@ class JobRepository(Protocol):
         ...
 
     async def add_replays(
-        self, message_id: str, replay_of: dict[str, str]
+        self,
+        message_id: str,
+        replay_of: dict[str, str],
+        specs: list[JobSpec] | None = None,
     ) -> builtins.list[tuple[str, str]]:
-        """A pending job per endpoint, linked to the job it replays; (endpoint, new job)."""
+        """A pending (or dead on transform_error) job per endpoint; (endpoint, new job)."""
         ...
 
 
@@ -478,7 +500,15 @@ class MaintenanceRepository(Protocol):
 
     async def purge_idempotency(self) -> int: ...
 
-    async def purge_retention(self, days: int) -> int: ...
+    async def unarchived_days_before(self, days: int) -> builtins.list[date]: ...
+
+    async def export_day(self, archive_date: date) -> builtins.list[dict[str, object]]: ...
+
+    async def mark_day_archived(
+        self, archive_date: date, object_key: str, message_count: int, sha256_hex: str
+    ) -> None: ...
+
+    async def purge_retention(self, days: int, *, only_archived: bool = False) -> int: ...
 
     async def remove_deleted_resources(self) -> int: ...
 
@@ -510,6 +540,81 @@ class Transport(Protocol):
         ...
 
 
+class ObjectStorage(Protocol):
+    """security/s3_client.py (FR-DST-02, FR-OPS-09): SigV4 pinned/SSRF-checked S3 client."""
+
+    async def put_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+        body: bytes,
+        metadata: dict[str, str],
+    ) -> Outcome: ...
+
+    async def head_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+    ) -> int | None:
+        """Content-Length if present (200), else None."""
+        ...
+
+    async def get_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+    ) -> bytes | None: ...
+
+
+class OutboxRepository(Protocol):
+    async def pending_tenants(self, limit: int) -> builtins.list[str]: ...
+
+    async def claim_batch(self, limit: int) -> builtins.list[OutboxEntry]: ...
+
+    async def mark_published(self, seqs: builtins.list[int]) -> None: ...
+
+
+class KafkaQueueBroker(Protocol):
+    """integrations/kafka_client.py (NFR-SCAL-02): internal job dispatch queue."""
+
+    async def publish(self, entries: Sequence[OutboxEntry]) -> None: ...
+
+
+class KafkaDestinationClient(Protocol):
+    """integrations/kafka_client.py (FR-DST-01): customer Kafka endpoint producer."""
+
+    async def send(
+        self,
+        brokers: Sequence[str],
+        *,
+        topic: str,
+        key: bytes,
+        value: bytes,
+        headers: dict[str, str],
+        sasl_username: str | None = None,
+        sasl_password: str | None = None,
+        use_tls: bool = False,
+    ) -> Outcome: ...
+
+
 class DeliveryMetrics(Protocol):
     """observability/metrics.py (FR-OPS-04, NFR-OBS-01): bounded labels only."""
 
@@ -532,7 +637,7 @@ class RateLimiter(Protocol):
 
 
 class Signer(Protocol):
-    """signature_header of security/signing.py (FR-DEL-01, FR-SEC-07)."""
+    """signature_header of security/signing.py (FR-DEL-01, FR-SEC-07, FR-SEC-08)."""
 
     def __call__(
         self,
@@ -542,8 +647,29 @@ class Signer(Protocol):
         keys: Sequence[bytes],
         *,
         ed25519_seeds: Sequence[bytes] = (),
+        mldsa65_seeds: Sequence[bytes] = (),
         endpoint_id: str = "",
     ) -> str: ...
+
+
+class TraceSpan(Protocol):
+    """Active span interface exposed to services/API without importing opentelemetry."""
+
+    def set_attribute(self, key: str, value: str | int | bool) -> None: ...
+
+
+class Tracer(Protocol):
+    """observability/tracing.py (FR-OPS-08): propagates W3C traceparent and redacts secrets."""
+
+    def span(
+        self,
+        name: str,
+        attributes: dict[str, str | int | bool] | None = None,
+        *,
+        parent_traceparent: str | None = None,
+    ) -> AbstractContextManager[TraceSpan]: ...
+
+    def current_traceparent(self) -> str | None: ...
 
 
 # security/signing.new_ed25519_key: (private seed, public key) for a v2a version (FR-SEC-07)
@@ -595,7 +721,14 @@ class ReplayTaskRepository(Protocol):
 
     async def get(self, task_id: str) -> ReplayTask | None: ...
 
-    async def run_page(self, limit: int) -> int | None:
+    async def peek_page(self, limit: int) -> ReplayPage | None: ...
+
+    async def run_page(
+        self,
+        limit: int,
+        specs: dict[str, JobSpec] | None = None,
+        expected_cursor: tuple[str, datetime | None, str | None] | None = None,
+    ) -> int | None:
         """One page of the tenant's oldest open task (FR-LOG-04); None if none is open."""
         ...
 
@@ -732,6 +865,9 @@ class Repositories(Protocol):
     def maintenance(self) -> MaintenanceRepository: ...
 
     @property
+    def outbox(self) -> OutboxRepository: ...
+
+    @property
     def invitations(self) -> InvitationRepository: ...
 
     @property
@@ -755,6 +891,10 @@ class UnitOfWork(Protocol):
         self, *, tenant_id: str | None = None, user_id: str | None = None
     ) -> AbstractAsyncContextManager[Repositories]: ...
 
+    def advisory_lock(self, name: str) -> AbstractAsyncContextManager[bool]:
+        """Acquire a session-level PostgreSQL advisory lock for the duration of the block."""
+        ...
+
 
 class PasswordHasher(Protocol):
     """Argon2id (FR-AUTH-01). Both calls are slow on purpose; run them off the event loop."""
@@ -766,6 +906,8 @@ class PasswordHasher(Protocol):
 
 class SecretCipher(Protocol):
     """Envelope encryption of secrets (NFR-SEC-04); `context` is bound as associated data."""
+
+    def has_cached_key(self) -> bool: ...
 
     async def seal(self, plaintext: bytes, context: bytes) -> SealedSecret: ...
 

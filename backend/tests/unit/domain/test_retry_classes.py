@@ -36,6 +36,7 @@ def table() -> RetryClassTable:
         (ErrorClass.CONNECT, None, RetryClass.LONG),
         (ErrorClass.TLS, None, RetryClass.LONG),
         (ErrorClass.TIMEOUT, None, RetryClass.LONG),
+        (ErrorClass.KEY_UNAVAILABLE, None, RetryClass.LONG),
     ],
 )
 def test_shipped_table(

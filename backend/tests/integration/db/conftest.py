@@ -75,14 +75,16 @@ async def shop(owner: asyncpg.Connection) -> Shop:
     return s
 
 
-async def _endpoint(owner: asyncpg.Connection, shop: Shop, jobs: int) -> str:
+async def _endpoint(
+    owner: asyncpg.Connection, shop: Shop, jobs: int, url: str = "https://hooks.example.com/h"
+) -> str:
     endpoint = new_id("ep")
     await owner.execute(
-        "INSERT INTO endpoints (tenant_id, id, application_id, url)"
-        " VALUES ($1, $2, $3, 'https://hooks.example.com/h')",
+        "INSERT INTO endpoints (tenant_id, id, application_id, url) VALUES ($1, $2, $3, $4)",
         shop.tenant,
         endpoint,
         shop.app,
+        url,
     )
     await owner.execute(
         "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
@@ -167,8 +169,10 @@ async def _attempts(owner: asyncpg.Connection, job: str) -> list[asyncpg.Record]
 SECRET = bytes(range(32))
 
 
-async def _signed_endpoint(owner: asyncpg.Connection, shop: Shop) -> str:
-    endpoint = await _endpoint(owner, shop, 1)
+async def _signed_endpoint(
+    owner: asyncpg.Connection, shop: Shop, jobs: int = 1, url: str = "https://hooks.example.com/h"
+) -> str:
+    endpoint = await _endpoint(owner, shop, jobs, url)
     sealed = await CIPHER.seal(SECRET, context(shop.tenant, endpoint, 1))
     await owner.execute(
         "INSERT INTO endpoint_secrets (tenant_id, endpoint_id, version, scheme, ciphertext,"

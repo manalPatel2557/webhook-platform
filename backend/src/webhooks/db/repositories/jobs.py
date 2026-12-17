@@ -3,7 +3,8 @@
 LOCK ORDER (DB-15): a transaction that locks rows in more than one table takes them as
 endpoints, then delivery_jobs, then delivery_attempts. Row locks are FOR NO KEY UPDATE, so
 the KEY SHARE locks of foreign-key checks never wait on them. Every time is the database's
-`now()`, so worker clocks never matter. Only `lease` sets status = 'in_flight' (a test checks).
+`now()`, so worker clocks never matter. Only `claim` and `claim_job`
+set status = 'in_flight' (a test checks).
 """
 
 import builtins
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from webhooks.core.ids import new_id
 from webhooks.domain.delivery import LEASE, Decision, DeliveryInput, Lease, Outcome, Started
 from webhooks.domain.delivery_state import TERMINAL_STATUSES
+from webhooks.domain.messages import JobSpec
 from webhooks.domain.secrets import SealedSecret
 
 # CLAIM 1: lock the endpoints this claim may touch, least recently claimed first; skip any
@@ -120,8 +122,10 @@ _LEASE = text(
     " WHERE e.tenant_id = current_setting('app.tenant_id')"
     " AND e.id = ANY(CAST(:locked AS text[])))"
     " SELECT l.id, l.message_id, l.endpoint_id, l.fencing_token, l.attempt_count,"
-    " l.short_failures, m.body_size FROM leased l JOIN messages m"
-    " ON m.tenant_id = current_setting('app.tenant_id') AND m.id = l.message_id"
+    " l.short_failures, COALESCE(j.body_size, m.body_size) AS body_size"
+    " FROM leased l JOIN delivery_jobs j ON j.tenant_id = current_setting('app.tenant_id')"
+    " AND j.id = l.id"
+    " JOIN messages m ON m.tenant_id = current_setting('app.tenant_id') AND m.id = l.message_id"
 )
 
 
@@ -189,6 +193,68 @@ class SqlJobRepository:
             for r in leased
         ]
 
+    async def claim_job(self, tenant_id: str, job_id: str, worker_id: str) -> Lease | None:
+        """Fenced claim of one job ID (NFR-SCAL-02 Kafka path)."""
+        row = (
+            await self._conn.execute(
+                text(
+                    "WITH ep AS ("
+                    " SELECT e.tenant_id, e.id, e.ordered, e.max_in_flight,"
+                    "   e.gate_closed_at, e.breaker_state"
+                    " FROM endpoints e JOIN delivery_jobs dj"
+                    "   ON dj.tenant_id = e.tenant_id AND dj.endpoint_id = e.id"
+                    " WHERE dj.id = :job AND e.enabled"
+                    "   AND (e.gate_not_before IS NULL OR e.gate_not_before <= now())"
+                    "   AND (e.breaker_open_until IS NULL OR e.breaker_open_until <= now())"
+                    " FOR NO KEY UPDATE OF e SKIP LOCKED),"
+                    " ok AS ("
+                    " SELECT j.tenant_id, j.id, j.fencing_token AS old_token"
+                    " FROM ep JOIN delivery_jobs j"
+                    "   ON j.tenant_id = ep.tenant_id AND j.endpoint_id = ep.id"
+                    " WHERE j.id = :job"
+                    "   AND j.status IN ('pending', 'retrying') AND j.next_attempt_at <= now()"
+                    "   AND (SELECT count(*) FROM delivery_jobs l"
+                    "     WHERE l.tenant_id = ep.tenant_id AND l.endpoint_id = ep.id"
+                    "       AND l.status = 'in_flight' AND l.lease_until >= now())"
+                    "     < CASE WHEN ep.gate_closed_at IS NOT NULL OR ep.breaker_state <> 'closed'"
+                    "       THEN 1 ELSE ep.max_in_flight END"
+                    "   AND (NOT ep.ordered OR NOT EXISTS (SELECT 1 FROM delivery_jobs earlier"
+                    "     WHERE earlier.tenant_id = j.tenant_id"
+                    "       AND earlier.endpoint_id = j.endpoint_id"
+                    "       AND COALESCE(earlier.ordering_key, '') = COALESCE(j.ordering_key, '')"
+                    "       AND earlier.status IN ('pending', 'retrying', 'in_flight')"
+                    "       AND (earlier.created_at, earlier.seq) < (j.created_at, j.seq)))"
+                    " FOR NO KEY UPDATE OF j SKIP LOCKED),"
+                    " leased AS ("
+                    " UPDATE delivery_jobs j SET status = 'in_flight', lease_owner = :worker,"
+                    "   lease_until = now() + :lease, fencing_token = j.fencing_token + 1,"
+                    "   updated_at = now()"
+                    " FROM ok WHERE j.tenant_id = ok.tenant_id AND j.id = ok.id"
+                    " RETURNING j.id, j.message_id, j.endpoint_id, j.fencing_token,"
+                    "   j.attempt_count, j.short_failures)"
+                    " SELECT l.id, l.message_id, l.endpoint_id, l.fencing_token, l.attempt_count,"
+                    "   l.short_failures, COALESCE(j.body_size, m.body_size) AS body_size"
+                    " FROM leased l JOIN delivery_jobs j"
+                    "   ON j.tenant_id = current_setting('app.tenant_id') AND j.id = l.id"
+                    " JOIN messages m"
+                    "   ON m.tenant_id = current_setting('app.tenant_id') AND m.id = l.message_id"
+                ),
+                {"job": job_id, "worker": worker_id, "lease": LEASE},
+            )
+        ).first()
+        if row is None:
+            return None
+        return Lease(
+            tenant_id,
+            row.id,
+            row.message_id,
+            row.endpoint_id,
+            row.fencing_token,
+            row.attempt_count,
+            row.short_failures,
+            row.body_size,
+        )
+
     async def start_attempt(self, lease: Lease, worker_id: str) -> Started | None:
         """ATTEMPT START: count the attempt and open its row. None if the lease was lost."""
         count = await self._conn.scalar(
@@ -223,9 +289,19 @@ class SqlJobRepository:
         row = (
             await self._conn.execute(
                 text(
-                    "SELECT e.url, m.body, t.response_capture, m.body_nonce, m.body_wrapped_key,"
-                    " m.body_key_id, e.headers_ciphertext, e.headers_nonce,"
-                    " e.headers_wrapped_key, e.headers_key_id FROM delivery_jobs j"
+                    "SELECT e.url, COALESCE(j.body, m.body) AS body, t.response_capture,"
+                    " (j.body IS NOT NULL) AS job_scoped,"
+                    " CASE WHEN j.body IS NOT NULL THEN j.body_nonce ELSE m.body_nonce END"
+                    "  AS body_nonce,"
+                    " CASE WHEN j.body IS NOT NULL THEN j.body_wrapped_key"
+                    "  ELSE m.body_wrapped_key END AS body_wrapped_key,"
+                    " CASE WHEN j.body IS NOT NULL THEN j.body_key_id ELSE m.body_key_id END"
+                    "  AS body_key_id,"
+                    " e.headers_ciphertext, e.headers_nonce,"
+                    " e.headers_wrapped_key, e.headers_key_id, j.traceparent,"
+                    " e.kind, m.created_at AS msg_created_at, j.ordering_key,"
+                    " e.destination_ciphertext, e.destination_nonce,"
+                    " e.destination_wrapped_key, e.destination_key_id FROM delivery_jobs j"
                     " JOIN endpoints e ON e.tenant_id = j.tenant_id AND e.id = j.endpoint_id"
                     " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
                     " JOIN tenants t ON t.id = j.tenant_id"
@@ -252,6 +328,19 @@ class SqlJobRepository:
             )
             if row.headers_ciphertext is not None
             else None,
+            lease.job_id if row.job_scoped else lease.message_id,
+            row.traceparent,
+            row.kind,
+            row.msg_created_at,
+            SealedSecret(
+                row.destination_ciphertext,
+                row.destination_nonce,
+                row.destination_wrapped_key,
+                row.destination_key_id,
+            )
+            if row.destination_ciphertext is not None
+            else None,
+            row.ordering_key,
         )
 
     async def originals(self, message_id: str) -> dict[str, str]:
@@ -265,28 +354,45 @@ class SqlJobRepository:
         return {row.endpoint_id: row.id for row in result}
 
     async def add_replays(
-        self, message_id: str, replay_of: dict[str, str]
+        self,
+        message_id: str,
+        replay_of: dict[str, str],
+        specs: builtins.list[JobSpec] | None = None,
     ) -> builtins.list[tuple[str, str]]:
-        created = [(endpoint, new_id("job")) for endpoint in replay_of]
+        jobs = specs or [JobSpec(new_id("job"), endpoint) for endpoint in replay_of]
+        if not jobs:
+            return []
         await self._conn.execute(
             text(
                 "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
-                " replay_of_job_id, ordering_key)"
-                " SELECT current_setting('app.tenant_id'), r.id, :message,"
-                " r.endpoint_id, 'pending', r.replay_of, m.ordering_key"
+                " replay_of_job_id, ordering_key, body, body_size, body_nonce, body_wrapped_key,"
+                " body_key_id, last_error_class, finished_at)"
+                " SELECT current_setting('app.tenant_id'), r.id, :message, r.endpoint_id,"
+                " CASE WHEN r.err IS NULL THEN 'pending' ELSE 'dead' END,"
+                " r.replay_of, m.ordering_key, r.body, r.body_size, r.nonce, r.wrapped,"
+                " r.key_id, r.err, CASE WHEN r.err IS NULL THEN NULL ELSE now() END"
                 " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]),"
-                " CAST(:replay_of AS text[])) AS r(id, endpoint_id, replay_of)"
+                " CAST(:replay_of AS text[]), CAST(:bodies AS bytea[]),"
+                " CAST(:sizes AS integer[]), CAST(:nonces AS bytea[]),"
+                " CAST(:wrapped AS bytea[]), CAST(:key_ids AS text[]), CAST(:errs AS text[]))"
+                " AS r(id, endpoint_id, replay_of, body, body_size, nonce, wrapped, key_id, err)"
                 " JOIN messages m ON m.tenant_id = current_setting('app.tenant_id')"
                 " AND m.id = :message"
             ),
             {
                 "message": message_id,
-                "ids": [job for _, job in created],
-                "endpoints": [endpoint for endpoint, _ in created],
-                "replay_of": [replay_of[endpoint] for endpoint, _ in created],
+                "ids": [j.id for j in jobs],
+                "endpoints": [j.endpoint_id for j in jobs],
+                "replay_of": [replay_of[j.endpoint_id] for j in jobs],
+                "bodies": [(j.sealed.ciphertext if j.sealed else j.body) for j in jobs],
+                "sizes": [j.body_size for j in jobs],
+                "nonces": [j.sealed.nonce if j.sealed else None for j in jobs],
+                "wrapped": [j.sealed.wrapped_data_key if j.sealed else None for j in jobs],
+                "key_ids": [j.sealed.data_key_id if j.sealed else None for j in jobs],
+                "errs": [j.failed_error_class for j in jobs],
             },
         )
-        return created
+        return [(j.endpoint_id, j.id) for j in jobs]
 
     async def renew(self, lease: Lease) -> bool:
         result = await self._conn.execute(

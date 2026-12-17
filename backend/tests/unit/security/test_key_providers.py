@@ -6,7 +6,8 @@ import json
 import httpx
 import pytest
 
-from webhooks.core.errors import KeyProviderUnavailableError
+from webhooks.core.errors import KeyProviderUnavailableError, SecretUnsealError
+from webhooks.security.encryption import EnvelopeCipher
 from webhooks.security.key_provider.cache import CachingKeyProvider, KeyRing
 from webhooks.security.key_provider.local import LocalKeyProvider
 from webhooks.security.key_provider.openbao import OpenBaoKeyProvider
@@ -78,3 +79,20 @@ async def test_key_ring_wraps_with_the_primary_and_opens_old_local_keys() -> Non
     assert ring.key_id == "openbao:webhooks"
     assert await ring.unwrap(old, local.key_id) == b"d" * 32
     assert (await ring.wrap(b"n" * 32)).startswith(b"vault:")
+
+
+async def test_cached_keys_report_readiness_until_ttl_expires_and_unloaded_key_raises() -> None:
+    now = [0.0]
+    cache = CachingKeyProvider(_bao(httpx.MockTransport(_transit)), clock=lambda: now[0])
+    assert cache.has_cached_keys() is False
+    wrapped = b"vault:v1:" + base64.b64encode(b"k" * 32)
+    await cache.unwrap(wrapped, cache.key_id)
+    assert cache.has_cached_keys() is True
+    now[0] = 301.0
+    assert cache.has_cached_keys() is False
+
+    # Sealing with one LocalKeyProvider and opening with another raises SecretUnsealError.
+    sealed = await EnvelopeCipher(LocalKeyProvider(b"\x01" * 32)).seal(b"secret", b"ctx")
+    other = EnvelopeCipher(LocalKeyProvider(b"\x02" * 32))
+    with pytest.raises(SecretUnsealError):
+        await other.open(sealed, b"ctx")

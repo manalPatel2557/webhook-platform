@@ -450,12 +450,12 @@ async def test_a_tenant_behind_a_pause_is_not_due(
 
 
 def test_only_the_claim_sets_in_flight() -> None:
-    """One claim path (C.5.6): no other statement in db/ may move a job to in_flight."""
+    """Only the JobQueue claims (C.5.6): `claim` and the Kafka path's fenced `claim_job`."""
     found = [
         (path.name, len(re.findall(r"SET\s+status\s*=\s*'in_flight'", path.read_text())))
         for path in (BACKEND / "src" / "webhooks" / "db").rglob("*.py")
     ]
-    assert [f for f in found if f[1]] == [("jobs.py", 1)]
+    assert [f for f in found if f[1]] == [("jobs.py", 2)]
 
 
 async def test_deliver_signs_and_sends_the_stored_bytes_to_the_checked_address(

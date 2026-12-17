@@ -41,11 +41,15 @@ def _out(event_type: EventType) -> EventTypeOut:
     )
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, responses={200: {"model": EventTypeOut}})
 async def create_event_type(
     body: EventTypeCreate, response: Response, who: Writer, service: Service
 ) -> EventTypeOut:
-    created = await service.create(who.tenant_id, body.name, body.description, body.schema_)
+    created, restored = await service.create(
+        who.tenant_id, body.name, body.description, body.schema_
+    )
+    if restored:
+        response.status_code = 200
     response.headers["Location"] = f"/v1/event-types/{created.name}"
     return _out(created)
 

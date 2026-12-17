@@ -17,11 +17,14 @@ BACKUP_AGE_RECIPIENT=$(age-keygen -y "$work/identity") BACKUP_OFFSITE_DIR=self-t
   BACKUP_LOCAL="$work/local" BACKUP_OFFSITE="$work/offsite" sh /backup/backup.sh
 
 for dir in "$work/local" "$work/offsite"; do
-  n=$(ls -1 "$dir" | wc -l)
-  [ "$n" -eq 7 ] || { echo "FAIL retention: $n files in $dir, expected 7" >&2; exit 1; }
+  n=$(ls -1 "$dir"/*.dump.age | wc -l)
+  [ "$n" -eq 7 ] || { echo "FAIL retention: $n dumps in $dir, expected 7" >&2; exit 1; }
   [ ! -e "$dir/webhooks-20000101T000002Z.dump.age" ] || { echo "FAIL retention kept an old file" >&2; exit 1; }
 done
 newest=$(ls -1 "$work/offsite"/webhooks-*.dump.age | sort -r | head -n 1)
+newest_chain=$(ls -1 "$work/offsite"/webhooks-*.audit-chain.tsv | sort -r | head -n 1)
+[ -e "$newest_chain" ] || { echo "FAIL missing DR-13 audit-chain.tsv" >&2; exit 1; }
+cmp -s "$newest_chain" "$work/local/$(basename "$newest_chain")" || { echo "FAIL off-site chain TSV differs" >&2; exit 1; }
 cmp -s "$newest" "$work/local/$(basename "$newest")" || { echo "FAIL off-site copy differs" >&2; exit 1; }
 if pg_restore --list "$newest" >/dev/null 2>&1; then echo "FAIL backup is not encrypted" >&2; exit 1; fi
 echo "PASS retention keeps 7; off-site copy identical; file is encrypted"

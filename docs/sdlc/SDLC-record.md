@@ -4250,3 +4250,20 @@ A final AI-assisted review (ChatGPT, rated 9/10, "ready to code") found no new d
 | 69 | Found while applying 68: PostgreSQL cannot keep a unique index across partitions unless it includes `started_at`, so the one-open-attempt index and the attempt-number constraint can no longer be enforced by the database | Both kept by the protocol in 5.6, stated in 6.3 and checked by tests in 5.9 |
 
 The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the design phase is complete (section 11).
+
+### C.12 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20, CR-21, DS-1.6..DS-1.15)
+
+- **CR-20 (`FR-INB-03`):** Inbound deduplication keys by signed sender message ID when the inbound scheme signs one, or by SHA-256 of the raw request body when the scheme signs only the body (`hmac_sha256`, valid within the 24 h idempotency window; operators should prefer timestamped schemes).
+- **CR-21 (Design-record reconciliation from V1 implementation, D5):**
+  - **C.3 Ports:** Added `SecretCipher` (`security/encryption.py`), `Tracer` (`observability/tracing.py`), `ObjectStorage` (`security/s3_client.py`), `OutboxRepository`, `KafkaQueueBroker`, and `KafkaDestinationClient` (`integrations/kafka_client.py`); repository ports are introduced alongside the service that calls them.
+  - **C.8.3 / C.8.6 Response Shapes & Errors:** Route 26 returns `{"data": [{"version", "scheme", "secret", "public_key", "valid_until"}]}`; HTTP 405 answers `method_not_allowed`; route 31 filters `status` as `succeeded` (2xx) / `failed` (recorded error); route 32 returns `{"data": [{"endpoint_id", "job_id"}]}` (422 `not_delivered` for unsubscribed targets, 202 `[]` when no original endpoint stays enabled); route 34 returns 202 `{"deletion_requested_at"}` (403 `not_a_member` on repeat); endpoint disable cancels waiting jobs with `cancel_reason = 'endpoint_disabled'` (`'endpoint_gone'` on 410).
+  - **C.5.5 / A.10 / Security:** Ingestion reads matching endpoints before inserting the idempotency record (`endpoints_matched`) and keeps ingestion queries in `db/repositories/messages.py`; JSON logging uses stdlib `logging` (`core/logging.py`) instead of `structlog`; DR-13 audit checkpoint export arrived with V1.1 `FR-OPS-01` via `lookup.audit_chain_heads()` under plain `webhook_owner`; OWASP ZAP API scanning is enforced via `NFR-SEC-12` in `.github/workflows/security.yml`.
+- **V2 Sprint Completions (DS-1.6..DS-1.15, ADR-0018..0030):**
+  - **S1–S3:** Hardened Debian 13 distroless images, Toxiproxy chaos tests, Syft SBOM + keyless `cosign`, ZAP scan, ordered delivery (`FR-DEL-15`), usage metering/plans (`FR-BIL-01..03`), inbound webhooks (`FR-INB-01..03`), plus D1–D4 fixes (`SecretUnsealError`, advisory-locked maintenance, event-type restore, partial unique app external ID, SHA-pinned CI + Trivy backup scan).
+  - **S4 (`DS-1.9`):** Declarative JSON transformation DSL (`domain/transform.py`) and nullable per-job `delivery_jobs.body` (`migrations/0016_s4_transformations.py`).
+  - **S5 (`DS-1.10`):** OpenTelemetry OTLP/HTTP distributed tracing (`FR-OPS-08`), FIPS 204 `mldsa65` signatures (`FR-SEC-08`) with Python/Node/Go contract verifiers, and Caddy `X25519MLKEM768` PQ TLS (`NFR-SEC-09`).
+  - **S6 (`DS-1.11`):** Pure SigV4 `HttpxObjectStorage`, `s3` endpoints (`FR-DST-02`), and verified gzip+AES-256-GCM S3 archiving before retention deletion (`FR-OPS-09`, `cli/admin.py fetch-archive`).
+  - **S7 (`DS-1.12`):** Transactional `job_outbox`, `OutboxRelay`, Kafka consumer with PostgreSQL fencing (`NFR-SCAL-02`), and SSRF-checked `kafka` endpoints (`FR-DST-01`).
+  - **S8 (`DS-1.13`):** Split ASGI apps (`ingestion_app`, `management_app`, `NFR-SCAL-03`), mTLS-protected SSRF egress proxy (`webhooks.egress.main`, `NFR-SEC-07`), and ECDSA P-256 mTLS (`NFR-SEC-08`).
+  - **S9 (`DS-1.14`):** `infra/k8s/base` manifests + default-deny `NetworkPolicy` (`NFR-SEC-10`), KEDA PostgreSQL scaler (`NFR-SCAL-04`), and OpenTofu IaC + `scripts/k8s-up.*` (`NFR-MAIN-04`).
+  - **S10 (`DS-1.15`):** V2 benchmark harness (`tools/load-tests/run-v2-bench.sh`, `docs/benchmarks-v2.md`, `NFR-PERF-07`).

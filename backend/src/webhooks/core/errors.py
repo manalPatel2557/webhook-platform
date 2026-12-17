@@ -98,6 +98,12 @@ class KeyProviderUnavailableError(WebhookError):
     code = "unavailable"
 
 
+class SecretUnsealError(WebhookError):
+    """A sealed secret cannot be opened because its wrapping master key is not loaded."""
+
+    code = "key_unavailable"
+
+
 class TransientDatabaseError(WebhookError):
     """A deadlock, lock timeout or lost connection: the transaction rolled back, so retrying
     it is safe when every write is fenced (C.5.6). The API answers 503."""

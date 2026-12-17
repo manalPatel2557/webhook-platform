@@ -9,12 +9,15 @@ import json
 import logging
 import random
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC
+from typing import Any
 
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
     HttpsRequiredError,
     KeyProviderUnavailableError,
+    SecretUnsealError,
     TransientDatabaseError,
     UrlNotAllowedError,
 )
@@ -26,23 +29,35 @@ from webhooks.domain.delivery import (
     DEFER_DELAY,
     ENDPOINT_DISABLED,
     AttemptMissingError,
+    DeliveryInput,
     Lease,
     Outcome,
     Started,
     counts_for_breaker,
     decide,
+    redact_url,
 )
 from webhooks.domain.delivery_state import JobStatus
+from webhooks.domain.endpoints import KIND_KAFKA, KIND_S3, s3_object_key
 from webhooks.domain.ports import (
     DeliveryMetrics,
+    KafkaDestinationClient,
+    ObjectStorage,
     SecretCipher,
     Signer,
+    Tracer,
     Transport,
     UnitOfWork,
     UrlGuard,
 )
 from webhooks.domain.retry_classes import ErrorClass, RetryClassTable
-from webhooks.domain.secrets import body_context, context, headers_context
+from webhooks.domain.secrets import (
+    SecretVersion,
+    body_context,
+    context,
+    destination_context,
+    headers_context,
+)
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +80,9 @@ class DeliveryService:
         clock: Clock,
         jitter: Callable[[], float] = random.random,
         metrics: DeliveryMetrics | None = None,
+        tracer: Tracer | None = None,
+        s3: ObjectStorage | None = None,
+        kafka: KafkaDestinationClient | None = None,
     ) -> None:
         self._uow = uow
         self._worker = worker_id
@@ -76,6 +94,9 @@ class DeliveryService:
         self._clock = clock
         self._jitter = jitter
         self._metrics = metrics
+        self._tracer = tracer
+        self._s3 = s3
+        self._kafka = kafka
 
     async def deliver(self, lease: Lease) -> bool:
         """One attempt for a claimed job (C.7.8): True if its result was recorded.
@@ -87,17 +108,46 @@ class DeliveryService:
             versions = await repos.secrets.active_versions(lease.endpoint_id, self._clock.now())
         if target is None:
             return False  # the lease was lost before we began
+        span_ctx = (
+            self._tracer.span(
+                "worker.deliver",
+                {
+                    "tenant_id": lease.tenant_id,
+                    "endpoint_id": lease.endpoint_id,
+                    "job_id": lease.job_id,
+                    "message_id": lease.message_id,
+                },
+                parent_traceparent=target.traceparent,
+            )
+            if self._tracer is not None
+            else nullcontext()
+        )
+        with span_ctx:
+            return await self._deliver_in_span(lease, target, versions)
+
+    async def _deliver_in_span(
+        self, lease: Lease, target: DeliveryInput, versions: list[SecretVersion]
+    ) -> bool:
         url, body, capture = target.url, target.body, target.response_capture
         custom: dict[str, str] = {}
+        dest_cfg: dict[str, Any] = {}
         try:
             if target.sealed_body is not None:  # FR-SEC-05
+                ctx_id = target.body_context_id or lease.message_id
                 body = await self._cipher.open(
-                    target.sealed_body, body_context(lease.tenant_id, lease.message_id)
+                    target.sealed_body, body_context(lease.tenant_id, ctx_id)
                 )
             if target.sealed_headers is not None:  # FR-END-08
                 custom = json.loads(
                     await self._cipher.open(
                         target.sealed_headers, headers_context(lease.tenant_id, lease.endpoint_id)
+                    )
+                )
+            if target.sealed_destination is not None:  # FR-DST-02 / FR-DST-01
+                dest_cfg = json.loads(
+                    await self._cipher.open(
+                        target.sealed_destination,
+                        destination_context(lease.tenant_id, lease.endpoint_id),
                     )
                 )
             opened = [
@@ -113,32 +163,140 @@ class DeliveryService:
             log.warning("Key provider unavailable; deferring", extra={"job_id": lease.job_id})
             await self.defer(lease)
             return False
+        except SecretUnsealError:
+            log.warning("Master key not loaded; recording failure", extra={"job_id": lease.job_id})
+            started = await self.start(lease)
+            if started is None:
+                return False
+            outcome = Outcome(None, ErrorClass.KEY_UNAVAILABLE)
+            if self._metrics is not None:
+                self._metrics.attempt(
+                    ErrorClass.KEY_UNAVAILABLE.value,
+                    None,
+                    started.started_at.timestamp() - id_time(lease.message_id),
+                )
+            return await self.record(lease, started, outcome)
         started = await self.start(lease)
         if started is None:
             return False
         try:
-            addresses = await self._guard.check(url)  # again at every attempt (FR-END-02)
+            if target.kind == KIND_KAFKA:
+                brokers = [str(b) for b in dest_cfg.get("brokers", [])]
+                addresses = []
+                for broker in brokers:
+                    host = broker.rsplit(":", 1)[0]
+                    addrs = await self._guard.check(f"https://{host}")
+                    addresses.append(addrs[0])
+            else:
+                addresses = await self._guard.check(url)  # again at every attempt (FR-END-02)
         except (UrlNotAllowedError, HttpsRequiredError) as refused:
             unresolvable = any(d["code"] == "unresolvable" for d in refused.details or [])
             outcome = Outcome(None, ErrorClass.DNS if unresolvable else ErrorClass.SSRF_BLOCKED)
         else:
             timestamp = int(self._clock.now().timestamp())  # refreshed on every retry
+            v1_keys = [k for scheme, k in opened if scheme == "v1"]
+            v2a_keys = [k for scheme, k in opened if scheme == "v2a"]
+            mldsa_keys = [k for scheme, k in opened if scheme == "mldsa65"]
+            sig = (
+                self._sign(
+                    lease.message_id,
+                    timestamp,
+                    body,
+                    v1_keys,
+                    ed25519_seeds=v2a_keys,
+                    mldsa65_seeds=mldsa_keys,
+                    endpoint_id=lease.endpoint_id,
+                )
+                if mldsa_keys
+                else self._sign(
+                    lease.message_id,
+                    timestamp,
+                    body,
+                    v1_keys,
+                    ed25519_seeds=v2a_keys,
+                    endpoint_id=lease.endpoint_id,
+                )
+            )
             headers = {
                 **custom,  # first, so the platform's own headers always win (FR-END-08)
                 "content-type": "application/json",
                 "user-agent": USER_AGENT,
                 "webhook-id": lease.message_id,
                 "webhook-timestamp": str(timestamp),
-                "webhook-signature": self._sign(
-                    lease.message_id,
-                    timestamp,
-                    body,
-                    [k for scheme, k in opened if scheme == "v1"],
-                    ed25519_seeds=[k for scheme, k in opened if scheme == "v2a"],
-                    endpoint_id=lease.endpoint_id,
-                ),
+                "webhook-signature": sig,
             }
-            outcome = await self._transport.post(url, addresses[0], headers, body, capture=capture)
+            if self._tracer is not None and (tp := self._tracer.current_traceparent()) is not None:
+                headers["traceparent"] = tp
+            http_ctx = (
+                self._tracer.span(
+                    "worker.http_post",
+                    {
+                        "tenant_id": lease.tenant_id,
+                        "endpoint_id": lease.endpoint_id,
+                        "job_id": lease.job_id,
+                        "attempt_number": started.attempt_number,
+                        "destination.kind": target.kind,
+                        "url.target": redact_url(url),
+                    },
+                )
+                if self._tracer is not None
+                else nullcontext()
+            )
+            with http_ctx as sp:
+                if target.kind == KIND_S3:
+                    if self._s3 is None:
+                        outcome = Outcome(None, ErrorClass.CONNECT)
+                    else:
+                        obj_key = s3_object_key(
+                            dest_cfg.get("prefix", ""),
+                            target.message_created_at or self._clock.now(),
+                            lease.message_id,
+                        )
+                        outcome = await self._s3.put_object(
+                            url,
+                            addresses[0],
+                            bucket=dest_cfg["bucket"],
+                            region=dest_cfg.get("region", "us-east-1"),
+                            access_key=dest_cfg["access_key_id"],
+                            secret_key=dest_cfg["secret_access_key"],
+                            key=obj_key,
+                            body=body,
+                            metadata={
+                                "webhook-id": lease.message_id,
+                                "webhook-timestamp": str(timestamp),
+                                "webhook-signature": sig,
+                            },
+                        )
+                elif target.kind == KIND_KAFKA:
+                    if self._kafka is None:
+                        outcome = Outcome(None, ErrorClass.CONNECT)
+                    else:
+                        rec_headers = {
+                            "webhook-id": lease.message_id,
+                            "webhook-timestamp": str(timestamp),
+                            "webhook-signature": sig,
+                        }
+                        if "traceparent" in headers:
+                            rec_headers["traceparent"] = headers["traceparent"]
+                        outcome = await self._kafka.send(
+                            [str(b) for b in dest_cfg.get("brokers", [])],
+                            topic=str(dest_cfg["topic"]),
+                            key=(target.ordering_key or lease.message_id).encode(),
+                            value=body,
+                            headers=rec_headers,
+                            sasl_username=dest_cfg.get("sasl_username"),
+                            sasl_password=dest_cfg.get("sasl_password"),
+                            use_tls=bool(dest_cfg.get("tls", False)),
+                        )
+                else:
+                    outcome = await self._transport.post(
+                        url, addresses[0], headers, body, capture=capture
+                    )
+                if sp is not None:
+                    if outcome.status_code is not None:
+                        sp.set_attribute("http.status_code", outcome.status_code)
+                    if outcome.error is not None:
+                        sp.set_attribute("error_class", outcome.error.value)
         if self._metrics is not None:
             self._metrics.attempt(
                 outcome.error.value if outcome.error else None,
@@ -164,6 +322,10 @@ class DeliveryService:
     ) -> list[Lease]:
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             return await repos.jobs.claim(tenant_id, self._worker, max_endpoints, per_endpoint_cap)
+
+    async def claim_job(self, tenant_id: str, job_id: str) -> Lease | None:
+        async with self._uow.begin(tenant_id=tenant_id) as repos:
+            return await repos.jobs.claim_job(tenant_id, job_id, self._worker)
 
     async def start(self, lease: Lease) -> Started | None:
         """None: the lease was lost or its attempts are used up; send nothing."""

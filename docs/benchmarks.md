@@ -100,7 +100,13 @@ platform share one machine.
    matches the 33 attempts/s measured and the 1.3 s lag at 10 msg/s.
 3. **Route 31 has no supporting index.** Listing an endpoint's attempts joins every attempt to its
    job and sorts all of them (`Sort Method: external merge, Disk: 110 MB`). C.5.7 has no index on
-   `delivery_attempts` by time, and attempts carry no `endpoint_id`.
+   `delivery_attempts` by time, and attempts carry no `endpoint_id`. *(Optimized in CR-09 / migration 0006; see `docs/benchmarks-v2.md` for V2 comparisons.)*
+4. **Known accepted limits (D5, CR-21):** After CR-08..CR-11, single-tenant throughput stays ~22
+   deliveries/s (per-endpoint lock at `ATTEMPT START`/`RECORD` plus 10-in-flight cap DB-13) and the
+   API spends ~34 ms CPU per message; `daily_usage` uses a single counter row per tenant-day;
+   ordered delivery tracks database commit order so concurrent producers sharing an `ordering_key`
+   must serialize externally; `hmac_sha256` inbound sources replay if reused after the 24 h key
+   expires (prefer timestamped inbound schemes).
 
 ### Not covered by this run
 

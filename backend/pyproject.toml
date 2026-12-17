@@ -17,6 +17,10 @@ dependencies = [
     "redis>=8.2.0",  # Valkey rate limits (FR-OPS-05); Valkey speaks the Redis protocol
     "webauthn>=2.5",  # passkeys (FR-AUTH-02), only in security/webauthn.py
     "jsonschema>=4.26.0",  # event type schemas (FR-APP-03), only in services/json_schema.py
+    "opentelemetry-api>=1.39",  # FR-OPS-08, only in observability/tracing.py
+    "opentelemetry-sdk>=1.39",
+    "opentelemetry-exporter-otlp-proto-http>=1.39",
+    "aiokafka>=0.15.0",  # NFR-SCAL-02, FR-DST-01, only in integrations/kafka_client.py
 ]
 
 [project.optional-dependencies]
@@ -56,6 +60,10 @@ strict = true
 python_version = "3.12"
 mypy_path = "src"
 packages = ["webhooks"]
+
+[[tool.mypy.overrides]]
+module = ["aiokafka", "aiokafka.*"]  # ships no type hints
+ignore_missing_imports = true
 
 # ---------------------------------------------------------------- tests
 [tool.pytest.ini_options]

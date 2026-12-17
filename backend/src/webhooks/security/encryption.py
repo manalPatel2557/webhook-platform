@@ -9,6 +9,7 @@ import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from webhooks.core.errors import SecretUnsealError
 from webhooks.domain.ports import KeyProvider
 from webhooks.domain.secrets import SealedSecret
 
@@ -16,6 +17,10 @@ from webhooks.domain.secrets import SealedSecret
 class EnvelopeCipher:
     def __init__(self, provider: KeyProvider) -> None:
         self._provider = provider
+
+    def has_cached_key(self) -> bool:
+        checker = getattr(self._provider, "has_cached_keys", None)
+        return bool(checker()) if callable(checker) else False
 
     async def seal(self, plaintext: bytes, context: bytes) -> SealedSecret:
         data_key = AESGCM.generate_key(bit_length=256)
@@ -25,6 +30,10 @@ class EnvelopeCipher:
         return SealedSecret(ciphertext, nonce, wrapped, self._provider.key_id)
 
     async def open(self, sealed: SealedSecret, context: bytes) -> bytes:
-        """Raises cryptography's InvalidTag if the ciphertext or context was changed."""
-        data_key = await self._provider.unwrap(sealed.wrapped_data_key, sealed.data_key_id)
+        """Raises cryptography's InvalidTag if the ciphertext or context was changed, or
+        SecretUnsealError if the wrapping master key is not loaded."""
+        try:
+            data_key = await self._provider.unwrap(sealed.wrapped_data_key, sealed.data_key_id)
+        except ValueError as exc:
+            raise SecretUnsealError(str(exc)) from exc
         return AESGCM(data_key).decrypt(sealed.nonce, sealed.ciphertext, context)

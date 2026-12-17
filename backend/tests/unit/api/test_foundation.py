@@ -150,6 +150,7 @@ def test_wrong_method_is_405() -> None:
         (("query", "limit"), "limit"),
         (("body",), "body"),
         (("body", "signing", 0, "scheme"), "signing[0].scheme"),
+        (("body", "kind:s3", "s3", "bucket"), "s3.bucket"),  # tagged union branch dropped
     ],
 )
 def test_field_names(loc: tuple[int | str, ...], name: str) -> None:

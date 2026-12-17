@@ -9,6 +9,7 @@ with payload encryption on (FR-SEC-05) has the body sealed before the transactio
 no transaction waits on the key provider.
 """
 
+from contextlib import nullcontext
 from datetime import UTC
 
 from webhooks.core.clock import Clock
@@ -22,21 +23,58 @@ from webhooks.core.errors import (
     UnknownEventTypeError,
 )
 from webhooks.core.ids import new_id
+from webhooks.domain.endpoints import Endpoint
 from webhooks.domain.fingerprint import fingerprint
-from webhooks.domain.messages import IDEMPOTENCY_TTL, MAX_BODY_BYTES, Accepted
+from webhooks.domain.messages import IDEMPOTENCY_TTL, MAX_BODY_BYTES, Accepted, JobSpec
 from webhooks.domain.payload_envelope import build_envelope
-from webhooks.domain.ports import SecretCipher, UnitOfWork
+from webhooks.domain.ports import SecretCipher, Tracer, UnitOfWork
 from webhooks.domain.secrets import body_context
 from webhooks.domain.subscriptions import matches
+from webhooks.domain.transform import TransformError, build_transformed_envelope
 from webhooks.domain.usage import utc_month_bounds
 from webhooks.services.json_schema import schema_errors
 
 
+def _build_job_specs(
+    endpoints: list[Endpoint],
+    event_type: str,
+    now: object,
+    data: dict[str, object],
+    existing_ids: dict[str, str] | None = None,
+) -> list[JobSpec]:
+    from datetime import datetime
+
+    assert isinstance(now, datetime)
+    specs: list[JobSpec] = []
+    for ep in endpoints:
+        job_id = existing_ids[ep.id] if existing_ids and ep.id in existing_ids else new_id("job")
+        if ep.transform is None:
+            specs.append(JobSpec(job_id, ep.id))
+            continue
+        try:
+            job_body = build_transformed_envelope(event_type, now, ep.transform, data)
+        except TransformError:
+            specs.append(JobSpec(job_id, ep.id, failed_error_class="transform_error"))
+        else:
+            specs.append(JobSpec(job_id, ep.id, body=job_body, body_size=len(job_body)))
+    return specs
+
+
 class IngestionService:
-    def __init__(self, uow: UnitOfWork, clock: Clock, cipher: SecretCipher) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        clock: Clock,
+        cipher: SecretCipher,
+        tracer: Tracer | None = None,
+        *,
+        write_outbox: bool = False,
+    ) -> None:
         self._uow = uow
         self._clock = clock
         self._cipher = cipher
+        self._tracer = tracer
+        self._write_outbox = write_outbox
 
     async def send(
         self,
@@ -56,12 +94,35 @@ class IngestionService:
         if len(body) > MAX_BODY_BYTES:
             raise PayloadTooLargeError(f"The envelope is above {MAX_BODY_BYTES} bytes.")
         message_id, sealed = new_id("msg"), None
+        encrypt = False
+        pre_endpoints: list[Endpoint] = []
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             tenant = await repos.tenants.get(tenant_id)
-        if tenant is not None and tenant.encrypt_payloads:
-            # shortcut: one data key per message (one provider wrap each); share a cached
-            # data key per tenant if the wrap shows up in the ingestion latency
+            if tenant is not None and tenant.encrypt_payloads:
+                encrypt = True
+                pre_app = await repos.applications.get(app_ref)
+                if pre_app is not None:
+                    pre_endpoints = [
+                        e
+                        for e in await repos.endpoints.list_enabled(pre_app.id)
+                        if any(matches(f, event_type) for f in e.filters)
+                    ]
+        pre_specs: dict[str, JobSpec] = {}
+        if encrypt:
             sealed = await self._cipher.seal(body, body_context(tenant_id, message_id))
+            for spec in _build_job_specs(pre_endpoints, event_type, now, data):
+                if spec.body is not None:
+                    sealed_job = await self._cipher.seal(
+                        spec.body, body_context(tenant_id, spec.id)
+                    )
+                    spec = JobSpec(
+                        spec.id,
+                        spec.endpoint_id,
+                        body=spec.body,
+                        body_size=spec.body_size,
+                        sealed=sealed_job,
+                    )
+                pre_specs[spec.endpoint_id] = spec
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app = await repos.applications.get(app_ref)
             if app is None:
@@ -74,8 +135,12 @@ class IngestionService:
                 if problems:
                     raise FieldError("The data does not match the event type's schema.", problems)
             # read before the claim: the stored answer includes the match count
-            endpoints = await repos.endpoints.list_enabled(app.id)
-            matched = [e.id for e in endpoints if any(matches(f, event_type) for f in e.filters)]
+            endpoints = [
+                e
+                for e in await repos.endpoints.list_enabled(app.id)
+                if any(matches(f, event_type) for f in e.filters)
+            ]
+            matched = [e.id for e in endpoints]
             accepted = Accepted(message_id, event_type, now, len(matched))
             if idempotency_key is not None:
                 digest = bytes.fromhex(fingerprint(app.id, event_type, data, ordering_key))
@@ -100,7 +165,35 @@ class IngestionService:
                         raise PlanLimitError(
                             f"Monthly message limit of {limit} reached for this plan."
                         )
-            await repos.ingestion.add_message(app.id, accepted, body, sealed, ordering_key)
-            await repos.ingestion.add_jobs(accepted.id, matched, now, ordering_key)
-            await repos.usage.record_message(now.astimezone(UTC).date())
+            specs = [
+                pre_specs[e.id]
+                if e.id in pre_specs
+                else _build_job_specs([e], event_type, now, data)[0]
+                for e in endpoints
+            ]
+            traceparent = self._tracer.current_traceparent() if self._tracer is not None else None
+            cm = (
+                self._tracer.span(
+                    "ingestion.store",
+                    {
+                        "tenant_id": tenant_id,
+                        "app_id": app.id,
+                        "message_id": accepted.id,
+                    },
+                )
+                if self._tracer is not None
+                else nullcontext()
+            )
+            with cm:
+                await repos.ingestion.add_message(app.id, accepted, body, sealed, ordering_key)
+                await repos.ingestion.add_jobs(
+                    accepted.id,
+                    matched,
+                    now,
+                    ordering_key,
+                    specs,
+                    traceparent=traceparent,
+                    write_outbox=self._write_outbox,
+                )
+                await repos.usage.record_message(now.astimezone(UTC).date())
         return accepted, False

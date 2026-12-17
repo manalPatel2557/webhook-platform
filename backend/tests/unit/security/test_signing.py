@@ -61,3 +61,24 @@ def test_v2a_alone_is_enough_to_sign() -> None:
 
     seed, _ = new_ed25519_key()
     assert signature_header(_MSG_ID, _TS, _BODY, [], ed25519_seeds=[seed]).startswith("v2a,")
+
+
+def test_mldsa65_signs_and_coexists_with_v1() -> None:
+    """FR-SEC-08: FIPS 204 ML-DSA-65 signs SHA-256 of `{endpoint}.{id}.{ts}.` + body."""
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+    from webhooks.security.signing import new_mldsa65_key
+
+    seed, public = new_mldsa65_key()
+    assert len(seed) == 32
+    assert len(public) == 1952
+    header = signature_header(
+        _MSG_ID, _TS, _BODY, [_KEY], mldsa65_seeds=[seed], endpoint_id="ep_pq"
+    )
+    v1, pq = header.split(" ")
+    assert v1 == _SIG
+    assert pq.startswith("mldsa65,")
+    digest = hashlib.sha256(f"ep_pq.{_MSG_ID}.{_TS}.".encode() + _BODY).digest()
+    MLDSA65PublicKey.from_public_bytes(public).verify(base64.b64decode(pq[8:]), digest)

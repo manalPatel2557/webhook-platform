@@ -30,7 +30,7 @@ mv "$OFFSITE/$name.part" "$OFFSITE/$name"
 
 # DR-13: tenant, hex hash, time; hashes reveal nothing, so the checkpoint is not encrypted
 psql --no-psqlrc --tuples-only --no-align --field-separator="$(printf '\t')" \
-  --command "SELECT tenant_id, encode(last_hash, 'hex'), updated_at FROM audit_chain_heads ORDER BY tenant_id" \
+  --command "SELECT tenant_id, encode(last_hash, 'hex'), updated_at FROM lookup.audit_chain_heads()" \
   >"$LOCAL/$chain.part"
 mv "$LOCAL/$chain.part" "$LOCAL/$chain"
 cp "$LOCAL/$chain" "$OFFSITE/$chain.part"

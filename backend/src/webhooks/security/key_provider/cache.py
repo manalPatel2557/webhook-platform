@@ -45,6 +45,11 @@ class CachingKeyProvider:
         self._cache[(key_id, wrapped)] = (now + self._ttl, data_key)
         return data_key
 
+    def has_cached_keys(self) -> bool:
+        """True while at least one unwrapped data key has not yet expired (FR-SEC-06)."""
+        now = self._now()
+        return any(exp > now for exp, _ in self._cache.values())
+
 
 class KeyRing:
     def __init__(self, primary: KeyProvider, others: Sequence[KeyProvider] = ()) -> None:

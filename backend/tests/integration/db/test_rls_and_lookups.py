@@ -34,6 +34,8 @@ _TENANT_TABLES = [
     "audit_events",
     "daily_usage",  # V2 S2 (migration 0013)
     "inbound_sources",  # V2 S3 (migration 0014)
+    "archived_days",  # V2 S6 (migration 0018)
+    "job_outbox",  # V2 S7 (migration 0019)
 ]
 _USER_TABLES = [
     "passkey_credentials",  # FR-AUTH-02 (migration 0012)
@@ -215,7 +217,7 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         " AS public_can_execute"
         " FROM pg_proc p WHERE p.prosecdef"
     )
-    assert len(rows) == 17  # 5 (0002), 9 (0008), 2 passkey (0012), 1 inbound (0014)
+    assert len(rows) == 19  # 5 (0002), 9 (0008), 2 (0012), 1 (0014), 1 (0015), 1 (0019)
     for row in rows:
         assert row["proconfig"] == ["search_path=pg_catalog, pg_temp"], row["name"]
         assert row["owner"] == "webhook_lookup", row["name"]
@@ -480,3 +482,115 @@ async def test_passkey_tables_enforce_rls_and_direct_update_is_denied(
 async def test_app_cannot_read_inbound_source_ciphertext(app: asyncpg.Connection) -> None:
     with pytest.raises(InsufficientPrivilegeError):
         await app.fetch("SELECT ciphertext FROM inbound_sources")
+
+
+async def test_audit_chain_heads_lookup_is_owner_only(
+    owner: asyncpg.Connection, app: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    await owner.execute(
+        "INSERT INTO audit_chain_heads (tenant_id, last_hash) VALUES ($1, $2)"
+        " ON CONFLICT (tenant_id) DO NOTHING",
+        seed.tenant,
+        b"\x11" * 32,
+    )
+    rows = await owner.fetch("SELECT * FROM lookup.audit_chain_heads()")
+    assert any(r["tenant_id"] == seed.tenant for r in rows)
+    for role in (app, worker):
+        with pytest.raises(InsufficientPrivilegeError):
+            await role.fetch("SELECT * FROM lookup.audit_chain_heads()")
+
+
+async def test_v11_and_v2_tables_enforce_cross_tenant_isolation_and_refresh_grant(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    """P1: real cross-tenant SELECT/UPDATE/INSERT checks on V1.1/V2 tables + refresh_tokens."""
+    with pytest.raises(InsufficientPrivilegeError):
+        await app.fetch("SELECT * FROM refresh_tokens")
+
+    inv_other = new_id("inv")
+    rpl_other = new_id("rpl")
+    pl_other = new_id("pl")
+    ps_other = new_id("ps")
+    inb_other = new_id("inb")
+    other_app = new_id("app")
+    await owner.execute(
+        "INSERT INTO applications (tenant_id, id, name) VALUES ($1, $2, 'OtherApp')",
+        seed.other_tenant,
+        other_app,
+    )
+    await owner.execute(
+        "INSERT INTO event_types (tenant_id, name) VALUES ($1, 'other.evt')", seed.other_tenant
+    )
+    await owner.execute(
+        "INSERT INTO invitations (tenant_id, id, email, role, token_hash, invited_by, expires_at)"
+        " VALUES ($1, $2, 'o@x.io', 'viewer', $3, $4, now() + interval '1 day')",
+        seed.other_tenant,
+        inv_other,
+        b"\x21" * 32,
+        seed.user,
+    )
+    await owner.execute(
+        "INSERT INTO replay_tasks (tenant_id, id, endpoint_id, since, statuses)"
+        " VALUES ($1, $2, $3, now(), ARRAY['dead'])",
+        seed.other_tenant,
+        rpl_other,
+        seed.other_endpoint,
+    )
+    await owner.execute(
+        "INSERT INTO portal_links (tenant_id, id, application_id, token_hash, expires_at)"
+        " VALUES ($1, $2, $3, $4, now() + interval '10 min')",
+        seed.other_tenant,
+        pl_other,
+        other_app,
+        b"\x22" * 32,
+    )
+    await owner.execute(
+        "INSERT INTO portal_sessions (tenant_id, id, application_id, token_hash, csrf_hash,"
+        " expires_at) VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour')",
+        seed.other_tenant,
+        ps_other,
+        other_app,
+        b"\x23" * 32,
+        b"\x24" * 32,
+    )
+    await owner.execute(
+        "INSERT INTO notices (tenant_id, endpoint_id, dead_jobs) VALUES ($1, $2, 1)",
+        seed.other_tenant,
+        seed.other_endpoint,
+    )
+    await owner.execute(
+        "INSERT INTO daily_usage (tenant_id, usage_date, messages_accepted)"
+        " VALUES ($1, current_date, 7)",
+        seed.other_tenant,
+    )
+    await owner.execute(
+        "INSERT INTO inbound_sources (tenant_id, id, application_id, name, event_type, scheme,"
+        " ciphertext, nonce, wrapped_data_key, data_key_id)"
+        " VALUES ($1, $2, $3, 'S', 'other.evt', 'standard_v1', '\\x01', $4, '\\x01', 'k')",
+        seed.other_tenant,
+        inb_other,
+        other_app,
+        bytes(12),
+    )
+
+    async with tenant(app, seed.tenant):
+        for tbl in (
+            "invitations",
+            "replay_tasks",
+            "portal_links",
+            "portal_sessions",
+            "notices",
+            "daily_usage",
+            "inbound_sources",
+        ):
+            assert await app.fetchval(f"SELECT count(*) FROM {tbl}") == 0  # noqa: S608  fixed names
+        assert (
+            await app.execute("UPDATE replay_tasks SET status = 'failed' WHERE id = $1", rpl_other)
+            == "UPDATE 0"
+        )
+        with pytest.raises(InsufficientPrivilegeError, match="row-level security"):
+            await app.execute(
+                "INSERT INTO daily_usage (tenant_id, usage_date, messages_accepted)"
+                " VALUES ($1, current_date, 1)",
+                seed.other_tenant,
+            )

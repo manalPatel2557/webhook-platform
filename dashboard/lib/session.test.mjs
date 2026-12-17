@@ -116,14 +116,14 @@ test("parallel 401s share one refresh call and do not trip reuse detection", asy
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
   assert.equal(refreshCalls, 1);
+  // Both parallel requests wrote the rotated cookies into their own responses.
+  assert.equal(sets.filter((c) => c.name === "wh_refresh" && c.value === "ref_parallel_2").length, 2);
 
-  // A third request arriving right after in the same burst (before browser applies Set-Cookie)
-  // reuses the rotated tokens instead of re-sending ref_parallel_1.
+  // Reusing the old refresh token AFTER the refresh finishes still trips reuse detection.
   const r3 = await callApi("/v1/audit-events");
-  assert.equal(r3.status, 200);
-  assert.equal(refreshCalls, 1);
-  // All three requests wrote the rotated cookies into their own responses.
-  assert.equal(sets.filter((c) => c.name === "wh_refresh" && c.value === "ref_parallel_2").length, 3);
+  assert.equal(r3.status, 401);
+  assert.equal(refreshCalls, 2);
+  assert.equal(deletes.some((d) => d.name === "wh_refresh" && d.path === "/api"), true);
 });
 
 test("failed refresh clears session cookies", async () => {

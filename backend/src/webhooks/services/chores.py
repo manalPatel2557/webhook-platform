@@ -7,11 +7,17 @@ notice is claimed (its next try pushed out by a lease), sent, then marked sent o
 A crash between sending and marking can send one notice twice; never zero times.
 """
 
+import json
 import logging
+from decimal import Decimal
 
-from webhooks.domain.logs import REPLAY_PAGE
+from webhooks.core.ids import new_id
+from webhooks.domain.logs import REPLAY_PAGE, ReplayPage
+from webhooks.domain.messages import JobSpec
 from webhooks.domain.notices import NOTICE_BATCH, NOTICE_LEASE, NOTICE_TRIES, render, retry_delay
-from webhooks.domain.ports import Mailer, UnitOfWork
+from webhooks.domain.ports import Mailer, SecretCipher, UnitOfWork
+from webhooks.domain.secrets import body_context
+from webhooks.domain.transform import TransformError, build_transformed_envelope
 
 log = logging.getLogger(__name__)
 
@@ -19,9 +25,12 @@ PAGES_PER_PASS = 4  # per tenant, so one huge replay cannot starve the others
 
 
 class ChoreService:
-    def __init__(self, uow: UnitOfWork, mailer: Mailer | None) -> None:
+    def __init__(
+        self, uow: UnitOfWork, mailer: Mailer | None, cipher: SecretCipher | None = None
+    ) -> None:
         self._uow = uow
         self._mailer = mailer
+        self._cipher = cipher
 
     async def run_once(self) -> None:
         async with self._uow.begin() as repos:
@@ -35,9 +44,54 @@ class ChoreService:
 
     async def _replay(self, tenant_id: str) -> None:
         for _ in range(PAGES_PER_PASS):
+            page: ReplayPage | None = None
+            if self._cipher is not None:
+                async with self._uow.begin(tenant_id=tenant_id) as repos:
+                    page = await repos.replay_tasks.peek_page(REPLAY_PAGE)
+            specs: dict[str, JobSpec] | None = None
+            expected = None
+            if (
+                page is not None
+                and page.transform is not None
+                and (page.encrypt_payloads or any(item.sealed is not None for item in page.items))
+            ):
+                specs = await self._build_specs(tenant_id, page)
+                expected = (page.task_id, page.cursor_at, page.cursor_id)
             async with self._uow.begin(tenant_id=tenant_id) as repos:
-                if await repos.replay_tasks.run_page(REPLAY_PAGE) is None:
+                if await repos.replay_tasks.run_page(REPLAY_PAGE, specs, expected) is None:
                     return
+
+    async def _build_specs(self, tenant_id: str, page: ReplayPage) -> dict[str, JobSpec]:
+        assert page.transform is not None
+        out: dict[str, JobSpec] = {}
+        for item in page.items:
+            job_id = new_id("job")
+            raw = item.body
+            if item.sealed is not None and self._cipher is not None:
+                raw = await self._cipher.open(item.sealed, body_context(tenant_id, item.message_id))
+            envelope = json.loads(raw, parse_float=Decimal)
+            try:
+                transformed = build_transformed_envelope(
+                    item.event_type, item.message_created_at, page.transform, envelope["data"]
+                )
+            except TransformError:
+                out[item.original_job_id] = JobSpec(
+                    job_id, page.endpoint_id, failed_error_class="transform_error"
+                )
+                continue
+            sealed = (
+                await self._cipher.seal(transformed, body_context(tenant_id, job_id))
+                if page.encrypt_payloads and self._cipher is not None
+                else None
+            )
+            out[item.original_job_id] = JobSpec(
+                job_id,
+                page.endpoint_id,
+                body=transformed,
+                body_size=len(transformed),
+                sealed=sealed,
+            )
+        return out
 
     async def _notify(self, tenant_id: str) -> None:
         if self._mailer is None:

@@ -20,12 +20,11 @@ class EventTypeService:
         name: str,
         description: str | None,
         schema: dict[str, object] | None = None,
-    ) -> EventType:
+    ) -> tuple[EventType, bool]:
         _check(schema)
         event_type = EventType(name, description, None, self._clock.now(), schema)
         async with self._uow.begin(tenant_id=tenant_id) as repos:
-            await repos.event_types.add(event_type)  # ConflictError if the name is taken
-        return event_type
+            return await repos.event_types.add(event_type)  # ConflictError if active name taken
 
     async def list(
         self, tenant_id: str, limit: int, after: After, include_archived: bool

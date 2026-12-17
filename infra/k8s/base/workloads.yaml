@@ -1,0 +1,276 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: webhook-platform
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: migrate
+          image: webhook-platform/backend:local
+          command: ["alembic", "upgrade", "head"]
+          env:
+            - name: WEBHOOK_OWNER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: owner_database_url
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-api
+  namespace: webhook-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ingestion-api
+  template:
+    metadata:
+      labels:
+        app: ingestion-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: ingestion-api
+          image: webhook-platform/backend:local
+          command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - containerPort: 8000
+          env:
+            - name: WEBHOOK_APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: app_database_url
+            - name: WEBHOOK_CURSOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: cursor_key
+            - name: WEBHOOK_MASTER_KEY_FILE
+              value: /run/secrets/master_key
+            - name: WEBHOOK_VALKEY_URL
+              value: redis://valkey:6379/0
+          volumeMounts:
+            - name: master-key
+              mountPath: /run/secrets
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: master-key
+          secret:
+            secretName: webhook-secrets
+            items:
+              - key: master_key
+                path: master_key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-api
+  namespace: webhook-platform
+spec:
+  selector:
+    app: ingestion-api
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: management-api
+  namespace: webhook-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: management-api
+  template:
+    metadata:
+      labels:
+        app: management-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: management-api
+          image: webhook-platform/backend:local
+          command: ["uvicorn", "webhooks.api.management_app:app", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - containerPort: 8000
+          env:
+            - name: WEBHOOK_APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: app_database_url
+            - name: WEBHOOK_CURSOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: cursor_key
+            - name: WEBHOOK_MASTER_KEY_FILE
+              value: /run/secrets/master_key
+            - name: WEBHOOK_VALKEY_URL
+              value: redis://valkey:6379/0
+          volumeMounts:
+            - name: master-key
+              mountPath: /run/secrets
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: master-key
+          secret:
+            secretName: webhook-secrets
+            items:
+              - key: master_key
+                path: master_key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: management-api
+  namespace: webhook-platform
+spec:
+  selector:
+    app: management-api
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egress-proxy
+  namespace: webhook-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: egress-proxy
+  template:
+    metadata:
+      labels:
+        app: egress-proxy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: egress-proxy
+          image: webhook-platform/backend:local
+          command: ["python", "-m", "webhooks.egress.main"]
+          ports:
+            - containerPort: 8444
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8444
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-proxy
+  namespace: webhook-platform
+spec:
+  selector:
+    app: egress-proxy
+  ports:
+    - port: 8444
+      targetPort: 8444
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: webhook-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: worker
+          image: webhook-platform/backend:local
+          command: ["python", "-m", "webhooks.worker.main"]
+          ports:
+            - containerPort: 8001
+            - containerPort: 9100
+          env:
+            - name: WEBHOOK_WORKER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-secrets
+                  key: worker_database_url
+            - name: WEBHOOK_MASTER_KEY_FILE
+              value: /run/secrets/master_key
+            - name: WEBHOOK_EGRESS_PROXY_URL
+              value: http://egress-proxy:8444
+          volumeMounts:
+            - name: master-key
+              mountPath: /run/secrets
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8001
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: master-key
+          secret:
+            secretName: webhook-secrets
+            items:
+              - key: master_key
+                path: master_key

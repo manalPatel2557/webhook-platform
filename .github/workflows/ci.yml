@@ -3,7 +3,7 @@ name: CI
 # fast: everything that needs no database, so most mistakes fail in a minute or two.
 # integration: real PostgreSQL 16, the whole suite and the coverage gate; runs only after fast.
 # dashboard: TypeScript check, unit tests, npm audit and production build of the dashboard.
-# The same fast check runs locally before each push (.githooks/pre-push).
+# ci-ok: single aggregate status check for branch protection when path filters skip unchanged areas.
 on:
   push:
     branches: [main]
@@ -17,14 +17,36 @@ concurrency:  # a newer push to the same branch or PR cancels the older run
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      dashboard: ${{ steps.filter.outputs.dashboard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - id: filter
+        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad  # v3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'infra/postgres/**'
+              - 'tools/chaos-receiver/**'
+              - '.github/workflows/ci.yml'
+            dashboard:
+              - 'dashboard/**'
+              - '.github/workflows/ci.yml'
+
   fast:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -32,7 +54,12 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          if [ -f requirements-dev.lock ]; then
+            pip install --require-hashes --no-deps -r requirements-dev.lock
+            pip install --no-deps -e .
+          else
+            pip install -e ".[dev]"
+          fi
       - name: Lint
         run: |
           ruff check src tests migrations
@@ -41,11 +68,7 @@ jobs:
         run: mypy
       - name: Import contracts
         run: lint-imports
-      - name: openapi.json matches the routes (run `make openapi` after changing a route)
-        run: |
-          python -c "import json; from webhooks.api.main import app; print(json.dumps(app.openapi(), indent=2))" > "$RUNNER_TEMP/openapi.json"
-          diff -u openapi.json "$RUNNER_TEMP/openapi.json"
-      - name: Unit and security tests (no database)
+      - name: Unit and security tests (no database, includes openapi.json check)
         run: pytest tests/unit tests/security
 
   integration:
@@ -72,8 +95,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -81,7 +104,12 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          if [ -f requirements-dev.lock ]; then
+            pip install --require-hashes --no-deps -r requirements-dev.lock
+            pip install --no-deps -e .
+          else
+            pip install -e ".[dev]"
+          fi
       - name: Create database roles
         run: sh ../infra/postgres/init-roles.sh
         env:
@@ -107,7 +135,7 @@ jobs:
         run: docker rm -f toxiproxy || true
       - name: Keep the test and coverage reports
         if: always()  # most useful when a test failed
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: backend-test-reports
           path: |
@@ -117,6 +145,8 @@ jobs:
           retention-days: 14
 
   dashboard:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     container: node:22-slim  # the same Node as dashboard/Dockerfile
     defaults:
@@ -125,7 +155,7 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Install (exact versions from package-lock.json)
         run: npm ci --no-audit --no-fund
       - name: Type check
@@ -136,3 +166,17 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
       - name: Build
         run: npm run build
+
+  ci-ok:
+    needs: [changes, fast, integration, dashboard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate CI results
+        run: |
+          for r in "${{ needs.changes.result }}" "${{ needs.fast.result }}" "${{ needs.integration.result }}" "${{ needs.dashboard.result }}"; do
+            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
+              echo "CI failed: job result=$r"
+              exit 1
+            fi
+          done

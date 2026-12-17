@@ -70,6 +70,8 @@ def field_name(loc: tuple[int | str, ...]) -> str:
     parts = loc[1:] if loc and loc[0] in _LOCATIONS and len(loc) > 1 else loc
     name = ""
     for part in parts:
+        if isinstance(part, str) and part.startswith("kind:"):  # a union branch, not a field
+            continue
         name += f"[{part}]" if isinstance(part, int) else (f".{part}" if name else str(part))
     return name
 

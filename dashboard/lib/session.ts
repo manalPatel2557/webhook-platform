@@ -17,23 +17,9 @@ type Tokens = {
 
 const base = { httpOnly: true, secure: true, sameSite: "strict" as const, path: "/" };
 
-// Parallel 401s (or sequential calls in the same burst before the browser processes Set-Cookie)
-// share one refresh call per incoming refresh token so reuse detection is never tripped.
-const RECENT_TTL_MS = 2_000;
-const MAX_RECENT = 256;
+// Parallel 401s share one in-flight refresh call per incoming refresh token so concurrent
+// requests in the same render do not trip reuse detection; after it finishes, reuse still trips.
 const inflight = new Map<string, Promise<Tokens | null>>();
-const recent = new Map<string, { tokens: Tokens; until: number }>();
-
-function pruneRecent(now: number): void {
-  for (const [key, entry] of recent) {
-    if (now >= entry.until) recent.delete(key);
-  }
-  while (recent.size > MAX_RECENT) {
-    const oldest = recent.keys().next().value;
-    if (oldest === undefined) break;
-    recent.delete(oldest);
-  }
-}
 
 export async function saveTokens(tokens: Tokens): Promise<void> {
   const jar = await cookies();
@@ -47,8 +33,6 @@ export async function setTenant(tenantId: string): Promise<void> {
 
 export async function clearSession(): Promise<void> {
   const jar = await cookies();
-  const token = jar.get(REFRESH)?.value;
-  if (token) recent.delete(token);
   jar.delete({ name: ACCESS, path: "/" });
   jar.delete({ name: REFRESH, path: "/api" });
   jar.delete({ name: TENANT, path: "/" });
@@ -63,22 +47,12 @@ async function fetchRotated(token: string, clientIp: string | null): Promise<Tok
     body: JSON.stringify({ refresh_token: token }),
   });
   if (!res.ok) return null;
-  const tokens = (await res.json()) as Tokens;
-  const now = Date.now();
-  pruneRecent(now);
-  recent.set(token, { tokens, until: now + RECENT_TTL_MS });
-  return tokens;
+  return (await res.json()) as Tokens;
 }
 
 async function refresh(clientIp: string | null): Promise<string | null> {
   const token = (await cookies()).get(REFRESH)?.value;
   if (!token) return null;
-  const cached = recent.get(token);
-  if (cached && Date.now() < cached.until) {
-    await saveTokens(cached.tokens);
-    return cached.tokens.session_token;
-  }
-  recent.delete(token);
   let pending = inflight.get(token);
   if (!pending) {
     pending = fetchRotated(token, clientIp).finally(() => inflight.delete(token));

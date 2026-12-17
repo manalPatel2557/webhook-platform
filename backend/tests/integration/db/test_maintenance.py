@@ -6,6 +6,7 @@ import json
 import asyncpg
 import pytest
 
+from webhooks.core.ids import new_id
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.domain.secrets import SealedSecret
 from webhooks.security.encryption import EnvelopeCipher
@@ -162,6 +163,109 @@ def test_retention_must_be_1_to_90_days(uow: SqlUnitOfWork) -> None:
         MaintenanceService(uow, 91)
 
 
+async def test_concurrent_maintenance_passes_run_only_once(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D2: pg_try_advisory_lock skips a concurrent pass while another worker holds the lock."""
+    second_runs = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    service1 = MaintenanceService(uow, 30)
+    service2 = MaintenanceService(uow, 30)
+
+    async def slow_tidy(tenant_id: str) -> None:  # the first pass waits inside the lock
+        entered.set()
+        await release.wait()
+
+    async def counted_tidy(tenant_id: str) -> None:
+        nonlocal second_runs
+        second_runs += 1
+
+    monkeypatch.setattr(service1, "_tidy", slow_tidy)
+    monkeypatch.setattr(service2, "_tidy", counted_tidy)
+
+    first = asyncio.create_task(service1.run_once())
+    await entered.wait()
+    await service2.run_once()  # skipped immediately because service1 holds the advisory lock
+    release.set()
+    await first
+    assert second_runs == 0
+    await service2.run_once()  # the lock is released after the first pass
+    assert second_runs > 0
+
+
+async def test_tenant_deletion_purges_v11_and_v2_tables(
+    owner: asyncpg.Connection, uow: SqlUnitOfWork, shop: Shop
+) -> None:
+    """P2 DR-12: deleting a tenant removes invitations, replay_tasks, portal, notices, usage."""
+    ep = await _endpoint(owner, shop, 0)
+    usr = new_id("usr")
+    await owner.execute(
+        "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')",
+        usr,
+        usr.lower() + "@example.com",
+    )
+    await owner.execute(
+        "INSERT INTO invitations (tenant_id, id, email, role, token_hash, invited_by, expires_at)"
+        " VALUES ($1, $2, 'i@x.io', 'viewer', $3, $4, now() + interval '1 day')",
+        shop.tenant,
+        new_id("inv"),
+        b"\x31" * 32,
+        usr,
+    )
+    await owner.execute(
+        "INSERT INTO replay_tasks (tenant_id, id, endpoint_id, since, statuses)"
+        " VALUES ($1, $2, $3, now(), ARRAY['dead'])",
+        shop.tenant,
+        new_id("rpl"),
+        ep,
+    )
+    await owner.execute(
+        "INSERT INTO portal_links (tenant_id, id, application_id, token_hash, expires_at)"
+        " VALUES ($1, $2, $3, $4, now() + interval '10 min')",
+        shop.tenant,
+        new_id("pl"),
+        shop.app,
+        b"\x32" * 32,
+    )
+    await owner.execute(
+        "INSERT INTO portal_sessions (tenant_id, id, application_id, token_hash, csrf_hash,"
+        " expires_at) VALUES ($1, $2, $3, $4, $5, now() + interval '1 hour')",
+        shop.tenant,
+        new_id("ps"),
+        shop.app,
+        b"\x33" * 32,
+        b"\x34" * 32,
+    )
+    await owner.execute(
+        "INSERT INTO notices (tenant_id, endpoint_id, dead_jobs) VALUES ($1, $2, 1)",
+        shop.tenant,
+        ep,
+    )
+    await owner.execute(
+        "INSERT INTO daily_usage (tenant_id, usage_date, messages_accepted)"
+        " VALUES ($1, current_date, 5)",
+        shop.tenant,
+    )
+    await owner.execute(
+        "UPDATE tenants SET status = 'deleting', deletion_requested_at = now() WHERE id = $1",
+        shop.tenant,
+    )
+    await MaintenanceService(uow, 30).run_once()
+    for tbl in (
+        "invitations",
+        "replay_tasks",
+        "portal_links",
+        "portal_sessions",
+        "notices",
+        "daily_usage",
+    ):
+        left = await owner.fetchval(f"SELECT count(*) FROM {tbl} WHERE tenant_id = $1", shop.tenant)  # noqa: S608  fixed names
+        assert left == 0
+    row_status = await owner.fetchval("SELECT status FROM tenants WHERE id = $1", shop.tenant)
+    assert row_status == "deleted"
+
+
 class _NoKeys(EnvelopeCipher):
     async def seal(self, plaintext: bytes, context: bytes) -> SealedSecret:
         raise TimeoutError("provider down")
@@ -177,14 +281,38 @@ async def _get(port: int, request: bytes) -> tuple[int, dict[str, object]]:
 
 
 async def test_worker_probes(uow: SqlUnitOfWork) -> None:
+    from webhooks.security.key_provider.cache import CachingKeyProvider
+
+    class _DownProvider(LocalKeyProvider):
+        async def wrap(self, data_key: bytes) -> bytes:
+            raise RuntimeError("provider down")
+
+    now = [0.0]
+    cached_provider = CachingKeyProvider(_DownProvider(bytes(32)), clock=lambda: now[0])
+    wrapped = await LocalKeyProvider(bytes(32)).wrap(b"k" * 32)
+    await cached_provider.unwrap(wrapped, cached_provider.key_id)
+
     ready = await serve(HealthService(uow, CIPHER), 0)
+    cached_ready = await serve(HealthService(uow, EnvelopeCipher(cached_provider)), 0)
     down = await serve(HealthService(uow, _NoKeys(LocalKeyProvider(bytes(32)))), 0)
-    port, down_port = (s.sockets[0].getsockname()[1] for s in (ready, down))
+    port, cached_port, down_port = (
+        s.sockets[0].getsockname()[1] for s in (ready, cached_ready, down)
+    )
     try:
         assert await _get(port, b"GET /healthz HTTP/1.1\r\n\r\n") == (200, {"status": "ok"})
         assert await _get(port, b"GET /readyz HTTP/1.1\r\n\r\n") == (
             200,
             {"status": "ok", "failing": []},
+        )
+        # FR-SEC-06: ready while at least one cached data key has not expired.
+        assert await _get(cached_port, b"GET /readyz HTTP/1.1\r\n\r\n") == (
+            200,
+            {"status": "ok", "failing": []},
+        )
+        now[0] = 301.0
+        assert await _get(cached_port, b"GET /readyz HTTP/1.1\r\n\r\n") == (
+            503,
+            {"status": "unavailable", "failing": ["key_provider"]},
         )
         assert await _get(down_port, b"GET /readyz HTTP/1.1\r\n\r\n") == (
             503,
@@ -193,4 +321,5 @@ async def test_worker_probes(uow: SqlUnitOfWork) -> None:
         assert (await _get(port, b"garbage\r\n"))[0] == 404
     finally:
         ready.close()
+        cached_ready.close()
         down.close()

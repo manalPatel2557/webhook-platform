@@ -14,6 +14,7 @@
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 
 from fastapi import FastAPI, Request, Response
 
@@ -50,7 +51,22 @@ async def _per_request(
                 limited = error_response(request, "rate_limited", "Too many requests; slow down.")
                 limited.headers["Retry-After"] = str(retry_after)
                 return limited
-    response = await call_next(request)
+    tracer = getattr(request.app.state, "tracer", None)
+    span_ctx = (
+        tracer.span(
+            "http.request",
+            {"http.method": request.method, "http.path": request.url.path},
+            parent_traceparent=request.headers.get("traceparent"),
+        )
+        if tracer is not None
+        else nullcontext()
+    )
+    with span_ctx as span:
+        response = await call_next(request)
+        if span is not None:
+            span.set_attribute("http.status_code", response.status_code)
+            if (tid := getattr(request.state, "tenant_id", None)) is not None:
+                span.set_attribute("tenant_id", tid)
     response.headers["X-Request-Id"] = request.state.request_id
     response.headers["Cache-Control"] = "no-store"
     if getattr(request.state, "portal", False) or request.url.path.startswith("/portal"):

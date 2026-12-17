@@ -7,6 +7,7 @@ endpoint's state and the jitter come in as arguments, so tests can pin every one
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 from webhooks.core.errors import WebhookError
 from webhooks.domain.delivery_state import JobStatus, ensure_transition
@@ -50,6 +51,12 @@ class DeliveryInput:
     response_capture: bool
     sealed_body: SealedSecret | None = None
     sealed_headers: SealedSecret | None = None
+    body_context_id: str | None = None  # job_id when per-job body is sealed, else message_id
+    traceparent: str | None = None  # W3C trace context propagated from ingestion (FR-OPS-08)
+    kind: str = "http"  # http, s3 (FR-DST-02), or kafka (FR-DST-01)
+    message_created_at: datetime | None = None
+    sealed_destination: SealedSecret | None = None
+    ordering_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,3 +157,12 @@ def counts_for_breaker(outcome: Outcome) -> bool:
     if outcome.error in _BREAKER_ERRORS:
         return True
     return outcome.error is ErrorClass.HTTP and (outcome.status_code or 0) >= 500
+
+
+def redact_url(url: str) -> str:
+    """Scheme, host (and optional port), and path only: strip userinfo, query, and fragment."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return f"{parts.scheme}://{host}{parts.path}"

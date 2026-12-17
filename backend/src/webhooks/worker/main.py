@@ -26,17 +26,26 @@ from webhooks.core.clock import SystemClock
 from webhooks.core.logging import configure
 from webhooks.db.session import SqlUnitOfWork
 from webhooks.domain.retry_classes import parse_retry_class_table
+from webhooks.integrations.kafka_client import (
+    AiokafkaDestinationClient,
+    AiokafkaJobConsumer,
+    AiokafkaQueueBroker,
+)
 from webhooks.integrations.mailer import SmtpMailer
 from webhooks.observability.metrics import PrometheusDeliveryMetrics, serve_worker_metrics
+from webhooks.observability.tracing import tracer_from_env
 from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
 from webhooks.security.http_transport import PinnedTransport
+from webhooks.security.mtls import client_ssl_from_env
+from webhooks.security.s3_client import HttpxObjectStorage
 from webhooks.security.signing import signature_header
 from webhooks.security.ssrf import SsrfGuard
 from webhooks.services.chores import ChoreService
 from webhooks.services.delivery import DeliveryService
 from webhooks.services.health import HealthService
-from webhooks.services.maintenance import MaintenanceService
+from webhooks.services.maintenance import ArchiveConfig, MaintenanceService
+from webhooks.services.outbox import OutboxRelay
 from webhooks.worker.dispatcher import Dispatcher
 from webhooks.worker.health import serve
 
@@ -58,7 +67,7 @@ async def maintain(service: MaintenanceService, stop: asyncio.Event) -> None:
 
 
 async def every(
-    seconds: float, job: Callable[[], Awaitable[None]], name: str, stop: asyncio.Event
+    seconds: float, job: Callable[[], Awaitable[object]], name: str, stop: asyncio.Event
 ) -> None:
     while not stop.is_set():
         try:
@@ -76,19 +85,44 @@ async def run() -> None:
     # fails closed: no key file, no start (NFR-SEC-06)
     cipher = EnvelopeCipher(key_provider.from_env())
     retention_days = int(os.environ.get("WEBHOOK_RETENTION_DAYS", "30"))
-    engine = create_async_engine(os.environ["WEBHOOK_WORKER_DATABASE_URL"])
+    internal_ssl = client_ssl_from_env()
+    connect_args = {"ssl": internal_ssl} if internal_ssl is not None else {}
+    engine = create_async_engine(
+        os.environ["WEBHOOK_WORKER_DATABASE_URL"], connect_args=connect_args
+    )
     uow = SqlUnitOfWork(engine)
-    maintenance = MaintenanceService(uow, retention_days)
+    guard = SsrfGuard(allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true")
+    egress_url = os.environ.get("WEBHOOK_EGRESS_PROXY_URL", "").strip() or None
+    if os.environ.get("WEBHOOK_REQUIRE_EGRESS_PROXY", "false") == "true" and egress_url is None:
+        raise RuntimeError("WEBHOOK_EGRESS_PROXY_URL is required when egress proxy is enforced.")
+    s3 = HttpxObjectStorage()
+    maintenance = MaintenanceService(
+        uow,
+        retention_days,
+        cipher=cipher,
+        storage=s3,
+        guard=guard,
+        archive=ArchiveConfig.from_env(),
+    )
+    tracer = tracer_from_env("webhook-worker")
+    kafka_client = (  # opt-in only: see EndpointService(allow_kafka=...)
+        AiokafkaDestinationClient()
+        if os.environ.get("WEBHOOK_KAFKA_DESTINATIONS", "false") == "true"
+        else None
+    )
     service = DeliveryService(
         uow,
         f"{socket.gethostname()}:{os.getpid()}",
         table,
         cipher=cipher,
-        guard=SsrfGuard(allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"),
-        transport=PinnedTransport(),
+        guard=guard,
+        transport=PinnedTransport(egress_proxy_url=egress_url, egress_ssl=internal_ssl),
         sign=signature_header,
         clock=SystemClock(),
         metrics=PrometheusDeliveryMetrics(),
+        tracer=tracer,
+        s3=s3,
+        kafka=kafka_client,
     )
     serve_worker_metrics(int(os.environ.get("WEBHOOK_WORKER_METRICS_PORT", "9100")))
     stop = asyncio.Event()
@@ -97,16 +131,53 @@ async def run() -> None:
         loop.add_signal_handler(sig, stop.set)
     port = int(os.environ.get("WEBHOOK_WORKER_HEALTH_PORT", "8001"))
     server = await serve(HealthService(uow, cipher), port)
+    queue_backend = os.environ.get("WEBHOOK_QUEUE_BACKEND", "postgres")
+    kafka_brokers = os.environ.get("WEBHOOK_KAFKA_BROKERS", "kafka:29092")
+    broker = AiokafkaQueueBroker(kafka_brokers) if queue_backend == "kafka" else None
+    consumer = AiokafkaJobConsumer(kafka_brokers) if queue_backend == "kafka" else None
     try:
-        await asyncio.gather(
+        tasks = [
             Dispatcher(service).run(stop),
             maintain(maintenance, stop),
-            every(CHORES_EVERY, ChoreService(uow, SmtpMailer.from_env()).run_once, "Chores", stop),
+            every(
+                CHORES_EVERY,
+                ChoreService(uow, SmtpMailer.from_env(), cipher).run_once,
+                "Chores",
+                stop,
+            ),
             every(QUEUE_STATS_EVERY, service.report_queue, "Queue stats", stop),
-        )
+        ]
+        if broker is not None and consumer is not None:
+            tasks.append(every(0.5, OutboxRelay(uow, broker).run_once, "Outbox relay", stop))
+            tasks.append(_consume_kafka(service, consumer, stop))
+        await asyncio.gather(*tasks)
     finally:
+        if broker is not None:
+            await broker.close()
+        if consumer is not None:
+            await consumer.close()
+        if hasattr(tracer, "shutdown"):
+            tracer.shutdown()
         server.close()
         await engine.dispose()
+
+
+async def _consume_kafka(
+    service: DeliveryService, consumer: AiokafkaJobConsumer, stop: asyncio.Event
+) -> None:
+    """NFR-SCAL-02: claim Kafka-queued jobs through PostgreSQL fencing tokens."""
+    while not stop.is_set():
+        try:
+            batch = await consumer.poll()
+            for tenant_id, job_id in batch:
+                lease = await service.claim_job(tenant_id, job_id)
+                if lease is not None:
+                    await service.deliver(lease)
+            if batch:
+                await consumer.commit()
+        except Exception:
+            log.exception("Kafka consumer pass failed")
+            await asyncio.sleep(1.0)
 
 
 def main() -> None:

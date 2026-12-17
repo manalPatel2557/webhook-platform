@@ -37,3 +37,51 @@ def test_excess_requests_get_429_with_retry_after(
     assert limited.headers["retry-after"] == "42"
     assert limited.json()["error"]["code"] == "rate_limited"
     assert client.get("/healthz").status_code == 200  # health checks are never limited
+
+
+def test_api_key_bucket_limits_per_key_and_metrics_stay_bounded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .conftest import bearer, register_owner
+
+    monkeypatch.setenv("WEBHOOK_RATE_KEY_PER_MIN", "2")
+    monkeypatch.setenv("WEBHOOK_RATE_IP_PER_MIN", "100")
+    client.app.state.limiter = _Limiter()  # type: ignore[attr-defined]
+    owner, _ = register_owner(client)
+    key = client.post(
+        "/v1/api-keys", json={"name": "rl", "scopes": ["applications:read"]}, headers=owner
+    ).json()["key"]
+    assert client.get("/v1/apps", headers=bearer(key)).status_code == 200
+    assert client.get("/v1/apps", headers=bearer(key)).status_code == 200
+    assert client.get("/v1/apps", headers=bearer(key)).status_code == 429
+
+    # FR-OPS-04: metrics use route templates, never raw app/tenant IDs.
+    app_id = client.post("/v1/apps", json={"name": "M"}, headers=owner).json()["id"]
+    client.get(f"/v1/apps/{app_id}", headers=owner)
+    metrics_body = client.get("/metrics").text
+    assert 'route="/v1/apps/{app}"' in metrics_body
+    assert app_id not in metrics_body
+
+
+def test_viewer_gets_403_on_every_write_route(client: TestClient) -> None:
+    from .conftest import register_owner
+    from .test_members import _join
+
+    owner, _ = register_owner(client)
+    app_id = client.post("/v1/apps", json={"name": "M"}, headers=owner).json()["id"]
+    vh, _ = _join(client, owner, "viewer")
+    for method, path, body in (
+        ("POST", "/v1/apps", {"name": "X"}),
+        ("PATCH", f"/v1/apps/{app_id}", {"name": "Y"}),
+        ("DELETE", f"/v1/apps/{app_id}", None),
+        ("POST", "/v1/event-types", {"name": "a.b"}),
+        (
+            "POST",
+            f"/v1/apps/{app_id}/endpoints",
+            {"url": "https://hooks.example.com/h", "filters": ["*"]},
+        ),
+        ("POST", f"/v1/apps/{app_id}/messages", {"event_type": "a.b", "data": {}}),
+        ("POST", f"/v1/apps/{app_id}/portal-links", None),
+        ("DELETE", "/v1/tenant", None),
+    ):
+        assert client.request(method, path, json=body, headers=vh).status_code == 403

@@ -67,6 +67,12 @@ def test_an_external_id_is_unique_per_tenant(client: TestClient, owner: Headers)
     other_tenant = bearer(*_session_and_tenant(client))
     _create(client, other_tenant, external_id="cust_42")  # another tenant may use it
 
+    # D2: archiving frees external_id so a new active application can reuse it.
+    assert client.delete(f"/v1/apps/{first['id']}", headers=owner).status_code == 204
+    reused = _create(client, owner, name="Reborn", external_id="cust_42")
+    assert reused["id"] != first["id"]
+    assert client.get("/v1/apps/cust_42", headers=owner).json()["id"] == reused["id"]
+
 
 def _session_and_tenant(client: TestClient) -> tuple[str, str]:
     body = register(client, new_email()).json()

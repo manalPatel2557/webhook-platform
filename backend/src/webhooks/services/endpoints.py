@@ -11,10 +11,13 @@ happen outside the transaction, so no transaction waits on the key provider. Cus
 
 import builtins
 import json
+import re
 import secrets
+from typing import Any
 
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
+    FieldError,
     NotFoundError,
     PlanLimitError,
     QuotaExceededError,
@@ -23,7 +26,14 @@ from webhooks.core.errors import (
 from webhooks.core.ids import new_id
 from webhooks.domain.accounts import Principal
 from webhooks.domain.audit import AuditEvent
-from webhooks.domain.endpoints import MANUAL, MAX_IN_FLIGHT, Endpoint
+from webhooks.domain.endpoints import (
+    ENDPOINT_KINDS,
+    KIND_HTTP,
+    KIND_KAFKA,
+    MANUAL,
+    MAX_IN_FLIGHT,
+    Endpoint,
+)
 from webhooks.domain.ports import (
     After,
     KeyPairFactory,
@@ -40,10 +50,13 @@ from webhooks.domain.secrets import (
     SecretVersion,
     SigningVersion,
     context,
+    destination_context,
     headers_context,
 )
+from webhooks.domain.transform import validate_template
 
 CANCEL_REASON = "endpoint_disabled"  # FR-END-09
+_BROKER = re.compile(r"[A-Za-z0-9.-]+:[0-9]{1,5}")
 
 
 async def disable_and_cancel(repos: Repositories, endpoint_ids: list[str]) -> None:
@@ -60,12 +73,18 @@ class EndpointService:
         cipher: SecretCipher,
         clock: Clock,
         keypair: KeyPairFactory | None = None,
+        mldsa65_keypair: KeyPairFactory | None = None,
+        allow_kafka: bool = False,
     ) -> None:
         self._uow = uow
+        # aiokafka resolves brokers itself and follows advertised brokers, so the SSRF pin
+        # cannot hold: Kafka destinations are an operator opt-in for trusted tenants only.
+        self._allow_kafka = allow_kafka
         self._guard = guard
         self._cipher = cipher
         self._clock = clock
         self._keypair = keypair
+        self._mldsa65_keypair = mldsa65_keypair
 
     async def create(
         self,
@@ -78,13 +97,57 @@ class EndpointService:
         rate_limit: int | None = None,
         headers: dict[str, str] | None = None,
         ordered: bool = False,
+        transform: dict[str, Any] | None = None,
+        kind: str = KIND_HTTP,
+        destination_config: dict[str, Any] | None = None,
     ) -> Endpoint:
-        await self._guard.check(url)
+        if kind not in ENDPOINT_KINDS:
+            raise FieldError(
+                "Invalid endpoint kind.",
+                [{"field": "kind", "code": "invalid_kind", "message": "Invalid endpoint kind."}],
+            )
+        _check_transform(transform)
+        if kind == KIND_KAFKA:
+            if not self._allow_kafka:
+                raise FieldError(
+                    "Kafka destinations are disabled on this server.",
+                    [
+                        {
+                            "field": "kind",
+                            "code": "kafka_disabled",
+                            "message": "Kafka destinations are disabled on this server.",
+                        }
+                    ],
+                )
+            for broker in (destination_config or {}).get("brokers", []):
+                if not _BROKER.fullmatch(str(broker)):
+                    raise FieldError(
+                        "Invalid Kafka broker.",
+                        [
+                            {
+                                "field": "kafka.brokers",
+                                "code": "invalid_broker",
+                                "message": "Each broker must be host:port.",
+                            }
+                        ],
+                    )
+                host = str(broker).rsplit(":", 1)[0]
+                await self._guard.check(f"https://{host}")  # SSRF check every broker (FR-DST-01)
+        elif kind == KIND_HTTP or url.startswith("http"):
+            await self._guard.check(url)
         now, endpoint_id = self._clock.now(), new_id("ep")
         sealed = await self._cipher.seal(
             secrets.token_bytes(SECRET_BYTES), context(tenant_id, endpoint_id, 1)
         )
         sealed_headers = await self._seal_headers(tenant_id, endpoint_id, headers)
+        sealed_dest = (
+            await self._cipher.seal(
+                json.dumps(destination_config, sort_keys=True).encode(),
+                destination_context(tenant_id, endpoint_id),
+            )
+            if destination_config is not None
+            else None
+        )
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             app_id = await self._app_id(repos, app_ref)
             await self._known_types(repos, filters)
@@ -115,8 +178,10 @@ class EndpointService:
                 rate_limit,
                 sorted(headers or {}),
                 ordered,
+                transform,
+                kind,
             )
-            await repos.endpoints.add(endpoint, sealed_headers)
+            await repos.endpoints.add(endpoint, sealed_headers, sealed_dest)
             await repos.secrets.add_version(endpoint_id, SecretVersion(1, "v1", sealed, now, None))
         return endpoint
 
@@ -144,8 +209,12 @@ class EndpointService:
         headers: dict[str, str] | None = None,
         set_headers: bool = False,
         ordered: bool | None = None,
+        transform: dict[str, Any] | None = None,
+        set_transform: bool = False,
     ) -> Endpoint:
         """`set_headers` replaces all custom headers with `headers` (None removes them)."""
+        if set_transform and transform is not None:
+            _check_transform(transform)
         if url is not None:
             await self._guard.check(url)  # a new URL is checked again (route 22)
         sealed_headers = (
@@ -167,6 +236,8 @@ class EndpointService:
                 headers=sealed_headers,
                 header_names=sorted(headers or {}) if set_headers else None,
                 ordered=ordered,
+                transform=transform,
+                set_transform=set_transform,
             )
             return await self._get(repos, app_ref, endpoint_id)
 
@@ -204,7 +275,7 @@ class EndpointService:
         Returns the new version with its secret (v1) or public key (v2a), shown once.
         """
         if scheme is not None and scheme not in SCHEMES:
-            raise ValueError("scheme must be v1 or v2a")
+            raise ValueError("scheme must be v1, v2a, or mldsa65")
         async with self._uow.begin(tenant_id=who.tenant_id) as repos:
             endpoint = await self._get(repos, app_ref, endpoint_id)
             current = await repos.secrets.active_versions(endpoint.id, self._clock.now())
@@ -215,6 +286,11 @@ class EndpointService:
                 raise RuntimeError("v2a needs a key-pair factory")
             private, public = self._keypair()
             shown: bytes = public
+        elif scheme == "mldsa65":
+            if self._mldsa65_keypair is None:
+                raise RuntimeError("mldsa65 needs a key-pair factory")
+            private, public = self._mldsa65_keypair()
+            shown = public
         else:
             private, public = secrets.token_bytes(SECRET_BYTES), None
             shown = private
@@ -309,3 +385,10 @@ class EndpointService:
                     if f in unknown
                 ],
             )
+
+
+def _check_transform(transform: dict[str, Any] | None) -> None:
+    if transform is None:
+        return
+    if err := validate_template(transform):
+        raise FieldError(err, [{"field": "transform", "code": "invalid_transform", "message": err}])

@@ -31,6 +31,7 @@ from webhooks.services.logs import LogService
 from webhooks.services.replay import ReplayService
 
 router = APIRouter(prefix="/v1/apps/{app}/messages", tags=["messages"])
+ingest_router = APIRouter(prefix="/v1/apps/{app}/messages", tags=["messages"])
 
 Writer = Annotated[Principal, Depends(authorize("messages:write"))]
 Reader = Annotated[Principal, Depends(authorize("messages:read"))]
@@ -81,7 +82,7 @@ _BODY = {
 }
 
 
-@router.post("", status_code=202, openapi_extra=_BODY)
+@ingest_router.post("", status_code=202, openapi_extra=_BODY)
 async def send_message(
     app: str,
     request: Request,

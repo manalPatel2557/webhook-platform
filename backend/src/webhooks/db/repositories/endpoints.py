@@ -1,6 +1,7 @@
 """Endpoints and their filters (FR-END-01 to 03, 09). Deleted rows stay for history."""
 
 import builtins
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -74,6 +75,8 @@ def _endpoint(row: Row[Any]) -> Endpoint:
         rate_limit=row.rate_limit,
         header_names=list(row.header_names),
         ordered=row.ordered,
+        transform=row.transform,
+        kind=row.kind,
     )
 
 
@@ -86,27 +89,48 @@ def _sealed_headers(headers: SealedSecret | None) -> dict[str, object]:
     }
 
 
+def _sealed_dest(dest: SealedSecret | None) -> dict[str, object]:
+    return {
+        "dest_ct": dest.ciphertext if dest else None,
+        "dest_nonce": dest.nonce if dest else None,
+        "dest_wrapped": dest.wrapped_data_key if dest else None,
+        "dest_key_id": dest.data_key_id if dest else None,
+    }
+
+
 class SqlEndpointRepository:
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def add(self, endpoint: Endpoint, headers: SealedSecret | None = None) -> None:
+    async def add(
+        self,
+        endpoint: Endpoint,
+        headers: SealedSecret | None = None,
+        destination: SealedSecret | None = None,
+    ) -> None:
         await self._conn.execute(
             text(
                 "INSERT INTO endpoints (tenant_id, id, application_id, url, description,"
-                " max_in_flight, rate_limit, ordered, created_at, updated_at, header_names,"
-                " headers_ciphertext, headers_nonce, headers_wrapped_key, headers_key_id)"
+                " max_in_flight, rate_limit, ordered, transform, kind, created_at, updated_at,"
+                " header_names, headers_ciphertext, headers_nonce, headers_wrapped_key,"
+                " headers_key_id, destination_ciphertext, destination_nonce,"
+                " destination_wrapped_key, destination_key_id)"
                 " VALUES (current_setting('app.tenant_id'), :id, :app, :url, :description,"
-                " :max_in_flight, :rate_limit, :ordered, :at, :at, CAST(:names AS text[]),"
-                " :headers_ct, :headers_nonce, :headers_wrapped, :headers_key_id)"
+                " :max_in_flight, :rate_limit, :ordered, CAST(:transform AS jsonb), :kind,"
+                " :at, :at, CAST(:names AS text[]), :headers_ct, :headers_nonce,"
+                " :headers_wrapped, :headers_key_id, :dest_ct, :dest_nonce, :dest_wrapped,"
+                " :dest_key_id)"
             ),
             {
                 "names": endpoint.header_names,
                 **_sealed_headers(headers),
+                **_sealed_dest(destination),
                 "id": endpoint.id,
                 "max_in_flight": endpoint.max_in_flight,
                 "rate_limit": endpoint.rate_limit,
                 "ordered": endpoint.ordered,
+                "transform": None if endpoint.transform is None else json.dumps(endpoint.transform),
+                "kind": endpoint.kind,
                 "app": endpoint.application_id,
                 "url": endpoint.url,
                 "description": endpoint.description,
@@ -161,6 +185,8 @@ class SqlEndpointRepository:
         headers: SealedSecret | None = None,
         header_names: builtins.list[str] | None = None,
         ordered: bool | None = None,
+        transform: dict[str, Any] | None = None,
+        set_transform: bool = False,
     ) -> None:
         await self._conn.execute(
             text(
@@ -169,6 +195,8 @@ class SqlEndpointRepository:
                 " max_in_flight = COALESCE(:max_in_flight, max_in_flight),"
                 " rate_limit = CASE WHEN :set_rate THEN :rate_limit ELSE rate_limit END,"
                 " ordered = COALESCE(:ordered, ordered),"
+                " transform = CASE WHEN :set_transform THEN CAST(:transform AS jsonb)"
+                " ELSE transform END,"
                 " header_names = COALESCE(CAST(:names AS text[]), header_names),"
                 " headers_ciphertext = CASE WHEN :set_headers THEN :headers_ct"
                 " ELSE headers_ciphertext END,"
@@ -192,6 +220,8 @@ class SqlEndpointRepository:
                 "rate_limit": rate_limit,
                 "set_rate": set_rate_limit,
                 "ordered": ordered,
+                "transform": None if transform is None else json.dumps(transform),
+                "set_transform": set_transform,
             },
         )
         if filters is not None:

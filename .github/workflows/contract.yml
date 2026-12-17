@@ -22,8 +22,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -49,3 +49,11 @@ jobs:
           python tests/contract/verify_v2a.py "$RUNNER_TEMP/fixtures_v2a.json"
           docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" node:22-slim \
             node /c/verify_v2a.mjs /f/fixtures_v2a.json
+      - name: mldsa65 fixtures and spec-based verifiers (FR-SEC-08)
+        run: |
+          python tests/contract/generate_mldsa65.py > "$RUNNER_TEMP/fixtures_mldsa65.json"
+          python tests/contract/verify_mldsa65.py "$RUNNER_TEMP/fixtures_mldsa65.json"
+          docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" node:24-slim \
+            node /c/verify_mldsa65.mjs /f/fixtures_mldsa65.json
+          docker run --rm -v "$PWD/tests/contract/mldsa65:/g" -v "$RUNNER_TEMP:/f:ro" golang:1.25 \
+            sh -c 'cd /g && go mod tidy && go run . /f/fixtures_mldsa65.json'

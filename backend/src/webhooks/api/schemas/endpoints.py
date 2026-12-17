@@ -1,8 +1,8 @@
 """Routes 19-26: endpoints (FR-END-01 to 03) and their signing secrets (FR-SEC-01)."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Discriminator, Field, Tag, field_validator
 from pydantic_core import PydanticCustomError
 
 from webhooks.api.schemas.common import Request, Timestamp
@@ -64,7 +64,16 @@ def _unique(filters: list[str] | None) -> list[str] | None:
     return sorted(set(filters)) if filters is not None else None
 
 
-class EndpointCreate(Request):
+class S3DestinationIn(Request):
+    bucket: Annotated[str, Field(min_length=1, max_length=63)]
+    region: Annotated[str, Field(min_length=1, max_length=64)] = "us-east-1"
+    prefix: Annotated[str, Field(max_length=256)] = ""
+    access_key_id: Annotated[str, Field(min_length=1, max_length=128)]
+    secret_access_key: Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class HttpEndpointCreate(Request):
+    kind: Literal["http"] = "http"
     url: Url
     description: Description = None
     filters: Filters  # for example ["invoice.*"]; ["*"] subscribes to every type
@@ -72,8 +81,63 @@ class EndpointCreate(Request):
     rate_limit: RateLimit = None
     headers: Headers = None
     ordered: bool = False  # FR-DEL-15: serialise deliveries per ordering key
+    transform: dict[str, Any] | None = None  # FR-TRN-01: declarative JSON template
 
     _filters = field_validator("filters")(_unique)
+
+
+Broker = Annotated[str, Field(min_length=1, max_length=255)]
+
+
+class KafkaDestinationIn(Request):
+    brokers: Annotated[list[Broker], Field(min_length=1, max_length=10)]
+    topic: Annotated[str, Field(min_length=1, max_length=249)]
+    sasl_username: Annotated[str | None, Field(default=None, max_length=256)]
+    sasl_password: Annotated[str | None, Field(default=None, max_length=512)]
+    tls: bool = False
+
+
+class S3EndpointCreate(Request):
+    kind: Literal["s3"]
+    url: Url  # S3 endpoint URL (e.g. https://s3.example.com), checked with SsrfGuard
+    description: Description = None
+    filters: Filters
+    max_in_flight: MaxInFlight = 10
+    rate_limit: RateLimit = None
+    headers: Headers = None
+    ordered: bool = False
+    transform: dict[str, Any] | None = None
+    s3: S3DestinationIn
+
+    _filters = field_validator("filters")(_unique)
+
+
+class KafkaEndpointCreate(Request):
+    kind: Literal["kafka"]
+    url: Url | None = None
+    description: Description = None
+    filters: Filters
+    max_in_flight: MaxInFlight = 10
+    rate_limit: RateLimit = None
+    headers: Headers = None
+    ordered: bool = False
+    transform: dict[str, Any] | None = None
+    kafka: KafkaDestinationIn
+
+    _filters = field_validator("filters")(_unique)
+
+
+def _kind(value: Any) -> str:
+    kind = value.get("kind", "http") if isinstance(value, dict) else getattr(value, "kind", "http")
+    return f"kind:{kind}"  # errors.field_name drops "kind:" parts, so fields stay "filters[1]"
+
+
+EndpointCreate = Annotated[
+    Annotated[HttpEndpointCreate, Tag("kind:http")]
+    | Annotated[S3EndpointCreate, Tag("kind:s3")]
+    | Annotated[KafkaEndpointCreate, Tag("kind:kafka")],
+    Discriminator(_kind),
+]
 
 
 class EndpointPatch(Request):
@@ -86,6 +150,7 @@ class EndpointPatch(Request):
     rate_limit: RateLimit = None  # null removes the limit
     headers: Headers = None  # replaces every custom header
     ordered: bool | None = None
+    transform: dict[str, Any] | None = None  # null removes transformation
 
     _filters = field_validator("filters")(_unique)
 
@@ -114,6 +179,8 @@ class EndpointOut(BaseModel):
     rate_limit: int | None
     headers: dict[str, str]  # custom header names, each value shown as ******** (FR-END-08)
     ordered: bool = False
+    transform: dict[str, Any] | None = None
+    kind: str = "http"
 
 
 class EndpointPage(BaseModel):
@@ -124,13 +191,13 @@ class EndpointPage(BaseModel):
 class SecretOut(BaseModel):
     version: int
     scheme: str
-    secret: str | None  # v1: whsec_ + standard Base64 of the 32 bytes; v2a: null
-    public_key: str | None = None  # v2a: whpk_ + standard Base64; the whsk_ key never leaves
+    secret: str | None  # v1: whsec_ + standard Base64 of the 32 bytes; v2a/mldsa65: null
+    public_key: str | None = None  # v2a/mldsa65: whpk_ + Base64; private key never leaves
     valid_until: Timestamp | None
 
 
 class SecretRotate(Request):
-    scheme: Literal["v1", "v2a"] | None = None  # None keeps the current scheme (FR-SEC-07)
+    scheme: Literal["v1", "v2a", "mldsa65"] | None = None  # None keeps current (FR-SEC-08)
 
 
 class SecretReveal(BaseModel):

@@ -87,8 +87,21 @@ def test_archived_types_are_hidden_unless_asked_for(client: TestClient, owner: H
     assert client.delete("/v1/event-types/order.placed", headers=owner).status_code == 404
     patch = client.patch("/v1/event-types/order.placed", json={"description": "x"}, headers=owner)
     assert patch.status_code == 404
-    again = client.post("/v1/event-types", json={"name": "order.placed"}, headers=owner)
-    assert again.status_code == 409  # an archived name stays taken
+
+    # D2: POST of an archived name restores it (200) and applies the new description/schema;
+    # POST of an active name still returns 409.
+    restored = client.post(
+        "/v1/event-types",
+        json={"name": "order.placed", "description": "restored"},
+        headers=owner,
+    )
+    assert restored.status_code == 200
+    assert restored.json()["archived_at"] is None
+    assert restored.json()["description"] == "restored"
+    assert _names(client, owner) == ["order.shipped", "order.placed"]
+
+    active_dup = client.post("/v1/event-types", json={"name": "order.placed"}, headers=owner)
+    assert active_dup.status_code == 409
 
 
 def test_another_tenants_types_look_missing(client: TestClient, owner: Headers) -> None:

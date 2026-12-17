@@ -1,0 +1,33 @@
+# NFR-SCAL-04: KEDA ScaledObject scaling workers from 1..10 on PostgreSQL queue depth.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: postgres-queue-auth
+  namespace: webhook-platform
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: webhook-secrets
+      key: keda_postgres_dsn
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-queue-scaler
+  namespace: webhook-platform
+spec:
+  scaleTargetRef:
+    name: worker
+  pollingInterval: 10
+  cooldownPeriod: 30
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  triggers:
+    - type: postgresql
+      metadata:
+        targetQueryValue: "25"
+        query: >
+          SELECT count(*)::int FROM delivery_jobs
+          WHERE status IN ('pending', 'retrying') AND next_attempt_at <= now()
+      authenticationRef:
+        name: postgres-queue-auth

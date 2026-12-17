@@ -12,6 +12,8 @@ from webhooks.api.schemas.endpoints import (
     EndpointOut,
     EndpointPage,
     EndpointPatch,
+    KafkaEndpointCreate,
+    S3EndpointCreate,
     SecretOut,
     SecretReveal,
     SecretRotate,
@@ -47,16 +49,27 @@ def _out(endpoint: Endpoint) -> EndpointOut:
 async def create_endpoint(
     app: str, body: EndpointCreate, response: Response, who: Writer, service: Service
 ) -> EndpointOut:
+    dest_cfg = None
+    url = body.url
+    if isinstance(body, S3EndpointCreate):
+        dest_cfg = body.s3.model_dump()
+    elif isinstance(body, KafkaEndpointCreate):
+        dest_cfg = body.kafka.model_dump()
+        url = body.url or f"kafka://{body.kafka.brokers[0]}/{body.kafka.topic}"
+    assert url is not None
     created = await service.create(
         who.tenant_id,
         app,
-        body.url,
+        url,
         body.description,
         body.filters,
         body.max_in_flight,
         body.rate_limit,
         body.headers,
         body.ordered,
+        body.transform,
+        kind=body.kind,
+        destination_config=dest_cfg,
     )
     response.headers["Location"] = f"/v1/apps/{created.application_id}/endpoints/{created.id}"
     return _out(created)
@@ -95,6 +108,8 @@ async def update_endpoint(
         headers=body.headers,
         set_headers="headers" in body.model_fields_set,
         ordered=body.ordered,
+        transform=body.transform,
+        set_transform="transform" in body.model_fields_set,
     )
     return _out(updated)
 

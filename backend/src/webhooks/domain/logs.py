@@ -84,3 +84,24 @@ class ReplayTask:
     replayed: int
     created_at: datetime
     finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ReplayPageItem:
+    original_job_id: str
+    message_id: str
+    event_type: str
+    message_created_at: datetime
+    body: bytes
+    sealed: SealedSecret | None = None
+
+
+@dataclass(frozen=True)
+class ReplayPage:
+    task_id: str
+    endpoint_id: str
+    cursor_at: datetime | None
+    cursor_id: str | None
+    transform: dict[str, object] | None
+    encrypt_payloads: bool
+    items: list[ReplayPageItem]

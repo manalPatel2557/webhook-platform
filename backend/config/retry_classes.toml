@@ -11,6 +11,7 @@ tls = "long"
 timeout = "long"
 redirect = "short"        # 3xx is never followed (FR-DEL-09)
 ssrf_blocked = "no_retry"
+key_unavailable = "long"  # master key not loaded: retries until restored or dead-letters
 
 # Exact status codes win over the ranges below.
 [status]

@@ -1,15 +1,15 @@
-"""The one outbound HTTP client (FR-END-02, FR-DEL-02, FR-DEL-09, C.8.8).
+"""The one outbound HTTP client (FR-END-02, FR-DEL-02, FR-DEL-09, NFR-SEC-07, C.8.8).
 
 The request goes to the IP address the SSRF guard just checked, so the name is never resolved
-a second time (no DNS rebinding). The Host header, TLS SNI and certificate check still use the
-URL's own host name. Redirects are not followed, environment proxies are ignored, and the
-whole request has 15 seconds. The response body is read only when the tenant turned capture
-on, and then only its first 4 KB, redacted (FR-LOG-02); closing the stream drops the rest.
+a second time (no DNS rebinding). When `egress_proxy_url` is set, workers forward via mutual
+TLS to the isolated egress proxy, which re-runs SsrfGuard and sends directly.
 """
 
 import asyncio
+import base64
 import ssl
 import time
+from typing import Any
 
 import httpx
 
@@ -32,19 +32,28 @@ def _failure(error: BaseException) -> ErrorClass:
 
 
 class PinnedTransport:
-    def __init__(self, *, timeout: float = TIMEOUT, verify: ssl.SSLContext | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = TIMEOUT,
+        verify: ssl.SSLContext | None = None,
+        egress_proxy_url: str | None = None,
+        egress_ssl: ssl.SSLContext | None = None,
+    ) -> None:
         self._timeout = timeout
-        self._verify = verify or ssl.create_default_context()  # built once: it is slow
+        self._verify = verify or ssl.create_default_context()
+        self._proxy_url = egress_proxy_url.rstrip("/") if egress_proxy_url else None
+        self._egress_ssl = egress_ssl
 
     async def post(
         self, url: str, address: str, headers: dict[str, str], body: bytes, *, capture: bool
     ) -> Outcome:
+        if self._proxy_url is not None:
+            return await self._post_via_proxy(url, headers, body, capture=capture)
         target = httpx.URL(url)
         pinned = target.copy_with(host=address)
         headers = {**headers, "host": target.netloc.decode("ascii")}
         began = time.monotonic()
-        # shortcut: a new client per attempt, because a shared pool keys connections by IP
-        # and could reuse one opened for another host name; pool per (IP, host) if TLS cost bites
         async with httpx.AsyncClient(
             verify=self._verify, trust_env=False, follow_redirects=False, timeout=self._timeout
         ) as client:
@@ -74,10 +83,53 @@ class PinnedTransport:
             _ms(began), error_class, status, retry_after, date, excerpt, response_headers
         )
 
+    async def _post_via_proxy(
+        self, url: str, headers: dict[str, str], body: bytes, *, capture: bool
+    ) -> Outcome:
+        began = time.monotonic()
+        payload = {
+            "url": url,
+            "headers": headers,
+            "body_b64": base64.b64encode(body).decode(),
+            "capture": capture,
+        }
+        verify: bool | ssl.SSLContext = self._egress_ssl if self._egress_ssl else self._verify
+        async with httpx.AsyncClient(
+            verify=verify, trust_env=False, follow_redirects=False, timeout=self._timeout + 2.0
+        ) as client:
+            try:
+                async with asyncio.timeout(self._timeout + 2.0):
+                    resp = await client.post(f"{self._proxy_url}/forward", json=payload)
+            except (httpx.HTTPError, TimeoutError, OSError) as error:
+                return Outcome(_ms(began), _failure(error))
+        if resp.status_code >= 500:
+            return Outcome(_ms(began), ErrorClass.CONNECT)
+        data: dict[str, Any] = resp.json()
+        err = ErrorClass(data["error"]) if data.get("error") else None
+        return Outcome(
+            int(data.get("latency_ms", _ms(began))),
+            err,
+            data.get("status_code"),
+            tuple(data.get("retry_after") or ()),
+            data.get("date"),
+            data.get("excerpt"),
+            data.get("response_headers"),
+        )
+
+
+def serialize_outcome(outcome: Outcome) -> dict[str, Any]:
+    return {
+        "latency_ms": outcome.latency_ms,
+        "error": outcome.error.value if outcome.error else None,
+        "status_code": outcome.status_code,
+        "retry_after": list(outcome.retry_after),
+        "date": outcome.response_date,
+        "excerpt": outcome.excerpt,
+        "response_headers": outcome.response_headers,
+    }
+
 
 async def _excerpt(response: httpx.Response) -> str | None:
-    """At most 4 KB of the body, redacted. A body that breaks off is no reason to call the
-    request failed: its status already arrived."""
     raw = b""
     try:
         async for chunk in response.aiter_bytes():

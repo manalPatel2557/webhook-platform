@@ -1,0 +1,241 @@
+"""Pure AWS Signature Version 4 S3 client built on httpx (FR-DST-02, FR-OPS-09).
+
+Uses path-style S3 URLs (`{endpoint_url}/{bucket}/{key}`), checks/pins to the resolved IP
+from SsrfGuard, never follows redirects, and uses no external S3 SDK (zero cost, contained
+inside `webhooks.security` alongside `http_transport.py`).
+"""
+
+import asyncio
+import hashlib
+import hmac
+import ssl
+import time
+from datetime import UTC, datetime
+from urllib.parse import quote
+
+import httpx
+
+from webhooks.domain.delivery import Outcome
+from webhooks.domain.retry_classes import ErrorClass
+from webhooks.security.redaction import MAX_BYTES, redact, redact_headers
+
+TIMEOUT = 15.0
+
+
+def _hmac_sha256(key: bytes, msg: str) -> bytes:
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def sign_v4_headers(
+    method: str,
+    *,
+    host: str,
+    canonical_uri: str,
+    region: str,
+    access_key: str,
+    secret_key: str,
+    payload: bytes,
+    now: datetime,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build AWS Signature Version 4 Authorization + x-amz-* headers."""
+    utc = now.astimezone(UTC)
+    amz_date = utc.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = utc.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(payload).hexdigest()
+
+    headers: dict[str, str] = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    for k, v in (extra_headers or {}).items():
+        headers[k.lower()] = v.strip()
+
+    sorted_names = sorted(headers)
+    canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted_names)
+    signed_headers = ";".join(sorted_names)
+    canonical_request = "\n".join(
+        [method, canonical_uri, "", canonical_headers, signed_headers, payload_hash]
+    )
+    scope = f"{date_stamp}/{region}/s3/aws4_request"
+    string_to_sign = "\n".join(
+        [
+            "AWS4-HMAC-SHA256",
+            amz_date,
+            scope,
+            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+        ]
+    )
+    k_date = _hmac_sha256(f"AWS4{secret_key}".encode(), date_stamp)
+    k_region = _hmac_sha256(k_date, region)
+    k_service = _hmac_sha256(k_region, "s3")
+    k_signing = _hmac_sha256(k_service, "aws4_request")
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    headers["authorization"] = (
+        f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    return headers
+
+
+def _canonical_path(base_path: str, bucket: str, key: str) -> str:
+    joined = "/".join(
+        part for part in [base_path.strip("/"), bucket.strip("/"), key.lstrip("/")] if part
+    )
+    return "/" + quote(joined, safe="/-_.~")
+
+
+def _failure(error: BaseException) -> ErrorClass:
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return ErrorClass.TIMEOUT
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return ErrorClass.TLS
+        cause = cause.__cause__ or cause.__context__
+    return ErrorClass.CONNECT
+
+
+class HttpxObjectStorage:
+    def __init__(self, *, timeout: float = TIMEOUT, verify: ssl.SSLContext | None = None) -> None:
+        self._timeout = timeout
+        self._verify = verify or ssl.create_default_context()
+
+    async def _send(
+        self,
+        method: str,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+        body: bytes = b"",
+        extra_headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        base = httpx.URL(endpoint_url)
+        path = _canonical_path(base.path, bucket, key)
+        target = base.copy_with(path=path, query=None)
+        pinned = target.copy_with(host=address) if address else target
+        hdrs = sign_v4_headers(
+            method,
+            host=base.netloc.decode("ascii"),
+            canonical_uri=path,
+            region=region,
+            access_key=access_key,
+            secret_key=secret_key,
+            payload=body,
+            now=datetime.now(UTC),
+            extra_headers=extra_headers,
+        )
+        async with httpx.AsyncClient(
+            verify=self._verify, trust_env=False, follow_redirects=False, timeout=self._timeout
+        ) as client:
+            async with asyncio.timeout(self._timeout):
+                return await client.request(
+                    method,
+                    pinned,
+                    headers=hdrs,
+                    content=body if body else None,
+                    extensions={"sni_hostname": base.host},
+                )
+
+    async def put_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+        body: bytes,
+        metadata: dict[str, str],
+    ) -> Outcome:
+        extra = {f"x-amz-meta-{k.lower()}": v for k, v in metadata.items()}
+        extra["content-type"] = "application/json"
+        began = time.monotonic()
+        try:
+            resp = await self._send(
+                "PUT",
+                endpoint_url,
+                address,
+                bucket=bucket,
+                region=region,
+                access_key=access_key,
+                secret_key=secret_key,
+                key=key,
+                body=body,
+                extra_headers=extra,
+            )
+        except (httpx.HTTPError, TimeoutError, OSError) as err:
+            return Outcome(_ms(began), _failure(err))
+        err_cls: ErrorClass | None = None
+        if not (200 <= resp.status_code < 300):
+            err_cls = ErrorClass.REDIRECT if 300 <= resp.status_code < 400 else ErrorClass.HTTP
+        return Outcome(
+            _ms(began),
+            err_cls,
+            resp.status_code,
+            tuple(resp.headers.get_list("retry-after")),
+            resp.headers.get("date"),
+            redact(resp.content[:MAX_BYTES]) if resp.content else None,
+            redact_headers(resp.headers.multi_items()),
+        )
+
+    async def head_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+    ) -> int | None:
+        resp = await self._send(
+            "HEAD",
+            endpoint_url,
+            address,
+            bucket=bucket,
+            region=region,
+            access_key=access_key,
+            secret_key=secret_key,
+            key=key,
+        )
+        if resp.status_code != 200:
+            return None
+        return int(resp.headers.get("content-length", "0"))
+
+    async def get_object(
+        self,
+        endpoint_url: str,
+        address: str,
+        *,
+        bucket: str,
+        region: str,
+        access_key: str,
+        secret_key: str,
+        key: str,
+    ) -> bytes | None:
+        resp = await self._send(
+            "GET",
+            endpoint_url,
+            address,
+            bucket=bucket,
+            region=region,
+            access_key=access_key,
+            secret_key=secret_key,
+            key=key,
+        )
+        return resp.content if resp.status_code == 200 else None
+
+
+def _ms(began: float) -> int:
+    return round((time.monotonic() - began) * 1000)

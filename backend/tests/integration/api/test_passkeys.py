@@ -73,6 +73,10 @@ def _login(client: TestClient, raw_id: str, response: str = "login-challenge") -
 
 
 def test_a_registered_passkey_logs_in(client: TestClient) -> None:
+    import asyncpg
+
+    from ..conftest import _url
+
     token = _signed_in(client)
     raw_id = new_email()  # unique per test run
     _register_passkey(client, token, raw_id)
@@ -80,6 +84,24 @@ def test_a_registered_passkey_logs_in(client: TestClient) -> None:
     assert login.status_code == 200
     me = client.get("/v1/auth/me", headers=bearer(login.json()["session_token"]))
     assert me.status_code == 200
+
+    # P2 FR-AUTH-02: sign_count increases on each login.
+    import asyncio
+
+    async def count() -> int:
+        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        try:
+            val: int = await conn.fetchval(
+                "SELECT sign_count FROM passkey_credentials WHERE credential_id = $1",
+                raw_id.encode(),
+            )
+            return val
+        finally:
+            await conn.close()
+
+    assert asyncio.run(count()) == 1
+    assert _login(client, raw_id).status_code == 200
+    assert asyncio.run(count()) == 2
 
 
 def test_a_wrong_assertion_or_unknown_passkey_is_refused(client: TestClient) -> None:

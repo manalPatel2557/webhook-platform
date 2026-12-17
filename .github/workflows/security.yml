@@ -21,8 +21,8 @@ jobs:
   semgrep:  # registry Python rules + the SQL string-formatting rule (C.5.9, T27)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
       - name: Install Semgrep
@@ -38,8 +38,8 @@ jobs:
   python:  # Bandit (high severity) and pip-audit (runtime dependencies)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
       - name: Install scanners
@@ -58,21 +58,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, dashboard]
+        include:
+          - name: backend
+            context: backend
+          - name: dashboard
+            context: dashboard
+          - name: backup
+            context: infra/backup
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Build image
-        run: docker build -t ${{ matrix.image }}:scan ${{ matrix.image }}
+        run: docker build -t ${{ matrix.name }}:scan ${{ matrix.context }}
       - name: Trivy
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
           image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
-          ${{ matrix.image }}:scan
+          ${{ matrix.name }}:scan
 
   gitleaks:  # whole history; known test fixtures are listed in .gitleaksignore
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
       - name: gitleaks
@@ -99,8 +105,8 @@ jobs:
         ports:
           - 6379:6379
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
       - name: Install backend and prepare database
@@ -151,7 +157,7 @@ jobs:
           python -c "import json, sys; r=json.load(open('zap-out/zap-report.json')); highs=[a for s in r.get('site',[]) for a in s.get('alerts',[]) if int(a.get('riskcode',0))>=3]; print('High alerts:', len(highs)); sys.exit(1 if highs else 0)"
       - name: Upload ZAP report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: zap-api-scan-report
           path: zap-out/zap-report.*

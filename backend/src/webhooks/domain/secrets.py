@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 
 SECRET_BYTES = 32
 PREFIX = "whsec_"
-PUBLIC_PREFIX = "whpk_"  # v2a public key (FR-SEC-07)
-SCHEMES = ("v1", "v2a")
+PUBLIC_PREFIX = "whpk_"  # v2a / mldsa65 public key (FR-SEC-07, FR-SEC-08)
+SCHEMES = ("v1", "v2a", "mldsa65")
 ROTATION_OVERLAP = timedelta(hours=24)  # FR-SEC-02
 
 
@@ -60,6 +60,16 @@ def body_context(tenant_id: str, message_id: str) -> bytes:
 def inbound_context(tenant_id: str, source_id: str) -> bytes:
     """Associated data of an inbound source's sealed verification secret (FR-INB-02)."""
     return f"{tenant_id}/{source_id}/inbound".encode()
+
+
+def destination_context(tenant_id: str, endpoint_id: str) -> bytes:
+    """Associated data of an S3/Kafka endpoint's sealed destination credentials."""
+    return f"{tenant_id}/{endpoint_id}/destination".encode()
+
+
+def archive_context(tenant_id: str, archive_date: str) -> bytes:
+    """Associated data of an encrypted S3 retention archive object (FR-OPS-09)."""
+    return f"{tenant_id}/{archive_date}/archive".encode()
 
 
 def format_secret(secret: bytes) -> str:

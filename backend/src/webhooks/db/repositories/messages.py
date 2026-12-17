@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.core.ids import new_id
-from webhooks.domain.messages import Accepted, IdempotencyRecord
+from webhooks.domain.messages import Accepted, IdempotencyRecord, JobSpec
 from webhooks.domain.secrets import SealedSecret
 
 # A live key makes this return no row; an expired key is taken over in the same statement.
@@ -107,22 +107,59 @@ class SqlIngestionRepository:
         endpoint_ids: list[str],
         due_at: datetime,
         ordering_key: str | None = None,
+        specs: list[JobSpec] | None = None,
+        traceparent: str | None = None,
+        *,
+        write_outbox: bool = False,
     ) -> None:
-        if not endpoint_ids:
+        jobs = specs or [JobSpec(new_id("job"), ep) for ep in endpoint_ids]
+        if not jobs:
             return
         await self._conn.execute(
             text(
                 "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status,"
-                " ordering_key, next_attempt_at) SELECT current_setting('app.tenant_id'), j.id,"
-                " :message, j.endpoint_id, 'pending', :ordering_key, :due"
-                " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]))"
-                " AS j(id, endpoint_id)"
+                " ordering_key, next_attempt_at, body, body_size, body_nonce, body_wrapped_key,"
+                " body_key_id, last_error_class, finished_at, traceparent)"
+                " SELECT current_setting('app.tenant_id'), j.id, :message, j.endpoint_id,"
+                " CASE WHEN j.err IS NULL THEN 'pending' ELSE 'dead' END,"
+                " :ordering_key, CAST(:due AS timestamptz), j.body, j.body_size, j.nonce,"
+                " j.wrapped, j.key_id, j.err,"
+                " CASE WHEN j.err IS NULL THEN NULL ELSE CAST(:due AS timestamptz) END,"
+                " :traceparent"
+                " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]),"
+                " CAST(:bodies AS bytea[]), CAST(:sizes AS integer[]),"
+                " CAST(:nonces AS bytea[]), CAST(:wrapped AS bytea[]),"
+                " CAST(:key_ids AS text[]), CAST(:errs AS text[]))"
+                " AS j(id, endpoint_id, body, body_size, nonce, wrapped, key_id, err)"
             ),
             {
                 "message": message_id,
-                "ids": [new_id("job") for _ in endpoint_ids],
-                "endpoints": endpoint_ids,
+                "ids": [j.id for j in jobs],
+                "endpoints": [j.endpoint_id for j in jobs],
+                "bodies": [(j.sealed.ciphertext if j.sealed else j.body) for j in jobs],
+                "sizes": [j.body_size for j in jobs],
+                "nonces": [j.sealed.nonce if j.sealed else None for j in jobs],
+                "wrapped": [j.sealed.wrapped_data_key if j.sealed else None for j in jobs],
+                "key_ids": [j.sealed.data_key_id if j.sealed else None for j in jobs],
+                "errs": [j.failed_error_class for j in jobs],
                 "ordering_key": ordering_key,
                 "due": due_at,
+                "traceparent": traceparent,
             },
         )
+        if write_outbox:
+            pending = [j for j in jobs if j.failed_error_class is None]
+            if pending:
+                await self._conn.execute(
+                    text(
+                        "INSERT INTO job_outbox (tenant_id, job_id, endpoint_id, ordering_key)"
+                        " SELECT current_setting('app.tenant_id'), j.id, j.ep, :ordering_key"
+                        " FROM unnest(CAST(:ids AS text[]), CAST(:endpoints AS text[]))"
+                        " AS j(id, ep)"
+                    ),
+                    {
+                        "ids": [j.id for j in pending],
+                        "endpoints": [j.endpoint_id for j in pending],
+                        "ordering_key": ordering_key,
+                    },
+                )

@@ -6,7 +6,6 @@ from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Row
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from webhooks.core.errors import ConflictError
@@ -38,13 +37,19 @@ class SqlEventTypeRepository:
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def add(self, event_type: EventType) -> None:
-        try:
+    async def add(self, event_type: EventType) -> tuple[EventType, bool]:
+        row = (
             await self._conn.execute(
                 text(
                     "INSERT INTO event_types (tenant_id, name, description, created_at, schema)"
                     " VALUES (current_setting('app.tenant_id'), :name, :description, :at,"
                     " CAST(:schema AS jsonb))"
+                    " ON CONFLICT (tenant_id, name) DO UPDATE SET"
+                    " archived_at = NULL, description = EXCLUDED.description,"
+                    " schema = EXCLUDED.schema"
+                    " WHERE event_types.archived_at IS NOT NULL"
+                    " RETURNING name, description, archived_at, created_at, schema,"
+                    " (xmax <> 0) AS restored"
                 ),
                 {
                     "name": event_type.name,
@@ -53,10 +58,10 @@ class SqlEventTypeRepository:
                     "schema": _json(event_type.schema),
                 },
             )
-        except IntegrityError as exc:  # primary key (tenant_id, name)
-            raise ConflictError(
-                "An event type with this name exists (it may be archived)."
-            ) from exc
+        ).first()
+        if row is None:
+            raise ConflictError("An event type with this name already exists.")
+        return _event_type(row), bool(row.restored)
 
     async def list(self, limit: int, after: After, include_archived: bool) -> list[EventType]:
         if after is None:

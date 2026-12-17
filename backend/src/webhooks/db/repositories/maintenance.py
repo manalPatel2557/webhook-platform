@@ -5,7 +5,9 @@ confines it to that tenant. Deletes go in batches of 5,000 rows, oldest first, c
 before parents, so no foreign key ever blocks and no statement holds locks for long.
 """
 
+import base64
 import builtins
+from datetime import date
 
 from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -24,6 +26,27 @@ _OLD_JOBS = text(
 _OLD_MESSAGES = text(
     "DELETE FROM messages WHERE (tenant_id, id) IN ("
     " SELECT m.tenant_id, m.id FROM messages m"
+    " WHERE m.created_at < now() - make_interval(days => :days)"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j"
+    "  WHERE j.tenant_id = m.tenant_id AND j.message_id = m.id)"
+    " ORDER BY m.created_at LIMIT 5000)"
+)
+_OLD_ARCHIVED_JOBS = text(
+    "DELETE FROM delivery_jobs WHERE (tenant_id, id) IN ("
+    " SELECT j.tenant_id, j.id FROM delivery_jobs j"
+    " JOIN messages m ON m.tenant_id = j.tenant_id AND m.id = j.message_id"
+    " JOIN archived_days a ON a.tenant_id = m.tenant_id"
+    "  AND a.archive_date = (m.created_at AT TIME ZONE 'UTC')::date"
+    " WHERE m.created_at < now() - make_interval(days => :days) AND j.finished_at IS NOT NULL"
+    " AND NOT EXISTS (SELECT 1 FROM delivery_attempts att"
+    "  WHERE att.tenant_id = j.tenant_id AND att.job_id = j.id)"
+    " ORDER BY m.created_at LIMIT 5000)"
+)
+_OLD_ARCHIVED_MESSAGES = text(
+    "DELETE FROM messages WHERE (tenant_id, id) IN ("
+    " SELECT m.tenant_id, m.id FROM messages m"
+    " JOIN archived_days a ON a.tenant_id = m.tenant_id"
+    "  AND a.archive_date = (m.created_at AT TIME ZONE 'UTC')::date"
     " WHERE m.created_at < now() - make_interval(days => :days)"
     " AND NOT EXISTS (SELECT 1 FROM delivery_jobs j"
     "  WHERE j.tenant_id = m.tenant_id AND j.message_id = m.id)"
@@ -63,6 +86,10 @@ _GONE_APPLICATIONS = text(
 # Tenant deletion (DB-17), children first; the tenant row and audit_events stay. A job being
 # sent stays until its sender records the result, and so does everything it refers to.
 _TENANT_ROWS = [
+    text(
+        "DELETE FROM job_outbox WHERE (tenant_id, seq) IN ("
+        " SELECT tenant_id, seq FROM job_outbox LIMIT 5000)"
+    ),
     text(
         "DELETE FROM delivery_attempts WHERE (tenant_id, id, started_at) IN ("
         " SELECT a.tenant_id, a.id, a.started_at FROM delivery_attempts a"
@@ -120,6 +147,10 @@ _TENANT_ROWS = [
         "DELETE FROM daily_usage WHERE (tenant_id, usage_date) IN ("
         " SELECT tenant_id, usage_date FROM daily_usage LIMIT 5000)"
     ),
+    text(
+        "DELETE FROM archived_days WHERE (tenant_id, archive_date) IN ("
+        " SELECT tenant_id, archive_date FROM archived_days LIMIT 5000)"
+    ),
 ]
 
 
@@ -155,9 +186,75 @@ class SqlMaintenanceRepository:
             )
         )
 
-    async def purge_retention(self, days: int) -> int:
-        jobs = await self._count(_OLD_JOBS, {"days": days})
-        return jobs + await self._count(_OLD_MESSAGES, {"days": days})
+    async def unarchived_days_before(self, days: int) -> builtins.list[date]:
+        result = await self._conn.execute(
+            text(
+                "SELECT DISTINCT (m.created_at AT TIME ZONE 'UTC')::date AS day"
+                " FROM messages m"
+                # whole days only: a day still partly inside retention must not be marked archived
+                " WHERE (m.created_at AT TIME ZONE 'UTC')::date"
+                "  < ((now() - make_interval(days => :days)) AT TIME ZONE 'UTC')::date"
+                " AND NOT EXISTS ("
+                "  SELECT 1 FROM archived_days a WHERE a.tenant_id = m.tenant_id"
+                "   AND a.archive_date = (m.created_at AT TIME ZONE 'UTC')::date)"
+                " ORDER BY day LIMIT 30"
+            ),
+            {"days": days},
+        )
+        return list(result.scalars())
+
+    async def export_day(self, archive_date: date) -> builtins.list[dict[str, object]]:
+        msgs = (
+            await self._conn.execute(
+                text(
+                    "SELECT id, application_id, event_type, body, body_nonce, body_wrapped_key,"
+                    " body_key_id, ordering_key, created_at FROM messages"
+                    " WHERE (created_at AT TIME ZONE 'UTC')::date = :day ORDER BY created_at, id"
+                ),
+                {"day": archive_date},
+            )
+        ).all()
+        return [
+            {
+                "id": m.id,
+                "application_id": m.application_id,
+                "event_type": m.event_type,
+                "body_b64": base64.b64encode(bytes(m.body)).decode(),
+                "body_nonce_b64": (
+                    base64.b64encode(bytes(m.body_nonce)).decode() if m.body_nonce else None
+                ),
+                "body_wrapped_key_b64": (
+                    base64.b64encode(bytes(m.body_wrapped_key)).decode()
+                    if m.body_wrapped_key
+                    else None
+                ),
+                "body_key_id": m.body_key_id,
+                "ordering_key": m.ordering_key,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in msgs
+        ]
+
+    async def mark_day_archived(
+        self, archive_date: date, object_key: str, message_count: int, sha256_hex: str
+    ) -> None:
+        await self._conn.execute(
+            text(
+                "INSERT INTO archived_days (tenant_id, archive_date, object_key,"
+                " message_count, sha256_hex)"
+                " VALUES (current_setting('app.tenant_id'), :day, :key, :cnt, :sha)"
+                " ON CONFLICT (tenant_id, archive_date) DO UPDATE"
+                " SET object_key = EXCLUDED.object_key, message_count = EXCLUDED.message_count,"
+                " sha256_hex = EXCLUDED.sha256_hex, archived_at = now()"
+            ),
+            {"day": archive_date, "key": object_key, "cnt": message_count, "sha": sha256_hex},
+        )
+
+    async def purge_retention(self, days: int, *, only_archived: bool = False) -> int:
+        jobs_sql = _OLD_ARCHIVED_JOBS if only_archived else _OLD_JOBS
+        msgs_sql = _OLD_ARCHIVED_MESSAGES if only_archived else _OLD_MESSAGES
+        jobs = await self._count(jobs_sql, {"days": days})
+        return jobs + await self._count(msgs_sql, {"days": days})
 
     async def remove_deleted_resources(self) -> int:
         removed = await self._count(_GONE_SECRETS)

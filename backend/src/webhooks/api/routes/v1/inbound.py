@@ -24,6 +24,7 @@ from webhooks.domain.messages import MAX_BODY_BYTES
 from webhooks.services.inbound import InboundService
 
 router = APIRouter(tags=["inbound"])
+ingest_router = APIRouter(tags=["inbound"])
 
 Reader = Annotated[Principal, Depends(authorize("applications:read"))]
 Writer = Annotated[Principal, Depends(authorize("applications:write"))]
@@ -121,7 +122,7 @@ _INBOUND_BODY = {
 }
 
 
-@router.post(
+@ingest_router.post(
     "/v1/in/{source_id}",
     status_code=202,
     response_model=MessageAccepted,

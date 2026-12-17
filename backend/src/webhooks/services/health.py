@@ -30,5 +30,6 @@ class HealthService:
                 async with asyncio.timeout(TIMEOUT):
                     await self._cipher.seal(b"readyz", b"readyz")
             except Exception:
-                down.append("key_provider")
+                if not self._cipher.has_cached_key():
+                    down.append("key_provider")
         return down

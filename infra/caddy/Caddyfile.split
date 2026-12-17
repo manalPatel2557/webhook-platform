@@ -1,0 +1,40 @@
+# Split-service front proxy (NFR-SCAL-03, NFR-SEC-09): routes high-volume ingestion
+# requests to ingestion-api and control-plane / portal / read paths to management-api.
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+:8080 {
+	request_body {
+		max_size 270336
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+
+	@ingest {
+		method POST
+		path /v1/apps/*/messages /v1/in/*
+	}
+	reverse_proxy @ingest ingestion-api:8000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+
+	@mgmt path /v1/* /healthz /readyz /portal/redeem
+	reverse_proxy @mgmt management-api:8000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+
+	reverse_proxy dashboard:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}

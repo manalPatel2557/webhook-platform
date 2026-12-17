@@ -16,8 +16,11 @@ endpoints one application may have (1-1000, default 50).
 
 import argparse
 import asyncio
+import gzip
 import os
 import sys
+from datetime import date
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -25,9 +28,13 @@ from webhooks.core import config
 from webhooks.core.clock import SystemClock
 from webhooks.db.repositories.partitions import maintain_attempt_partitions
 from webhooks.db.session import SqlUnitOfWork
+from webhooks.domain.secrets import archive_context
 from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.s3_client import HttpxObjectStorage
+from webhooks.security.ssrf import SsrfGuard
 from webhooks.services.audit import AuditService
+from webhooks.services.maintenance import ArchiveConfig, archive_object_key, unpack_archive_blob
 from webhooks.services.restore_check import RestoreCheckService
 
 DAYS_AHEAD = 7  # DB-19
@@ -128,6 +135,42 @@ async def _set_plan(
     return 0 if found else 1
 
 
+async def _fetch_archive(tenant_id: str, day_str: str, out_path: str | None) -> int:
+    cfg = ArchiveConfig.from_env()
+    if cfg is None:
+        print("WEBHOOK_ARCHIVE_S3_URL is required", file=sys.stderr)
+        return 2
+    day = date.fromisoformat(day_str)
+    guard = SsrfGuard(allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true")
+    addr = (await guard.check(cfg.endpoint_url))[0]
+    key = archive_object_key(cfg.prefix, tenant_id, day)
+    blob = await HttpxObjectStorage().get_object(
+        cfg.endpoint_url,
+        addr,
+        bucket=cfg.bucket,
+        region=cfg.region,
+        access_key=cfg.access_key,
+        secret_key=cfg.secret_key,
+        key=key,
+    )
+    if blob is None:
+        print("archive not found:", key, file=sys.stderr)
+        return 1
+    blob_tenant, blob_date, sealed = unpack_archive_blob(blob)
+    if (blob_tenant, blob_date) != (tenant_id, day.isoformat()):
+        print("archive metadata mismatch", file=sys.stderr)
+        return 1
+    cipher = EnvelopeCipher(key_provider.from_env())
+    compressed = await cipher.open(sealed, archive_context(tenant_id, day.isoformat()))
+    jsonl = gzip.decompress(compressed)
+    if out_path:
+        Path(out_path).write_bytes(jsonl)
+        print(f"wrote {len(jsonl)} bytes to {out_path}")
+    else:
+        sys.stdout.write(jsonl.decode())
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m webhooks.cli.admin")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -147,9 +190,20 @@ def main(argv: list[str] | None = None) -> None:
     plan_cmd.add_argument("--messages", type=int, default=None)
     plan_cmd.add_argument("--applications", type=int, default=None)
     plan_cmd.add_argument("--endpoints", type=int, default=None)
+    arc = commands.add_parser("fetch-archive", help="download and decrypt one S3 archive day")
+    arc.add_argument("tenant_id")
+    arc.add_argument("date", help="UTC date YYYY-MM-DD")
+    arc.add_argument("--out", default=None, help="output file path (default stdout)")
     args = parser.parse_args(argv)
-    keys = config.key_settings() if args.command == "check-secrets" else []
-    config.check(["WEBHOOK_OWNER_DATABASE_URL", *keys])  # FR-OPS-06
+    keys = config.key_settings() if args.command in ("check-secrets", "fetch-archive") else []
+    needed = (
+        ["WEBHOOK_ARCHIVE_S3_URL", *keys]
+        if args.command == "fetch-archive"
+        else ["WEBHOOK_OWNER_DATABASE_URL", *keys]
+    )
+    config.check(needed)  # FR-OPS-06
+    if args.command == "fetch-archive":
+        sys.exit(asyncio.run(_fetch_archive(args.tenant_id, args.date, args.out)))
     if args.command == "check-secrets":
         sys.exit(asyncio.run(_check_secrets()))
     if args.command == "verify-audit":

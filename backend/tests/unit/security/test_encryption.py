@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from cryptography.exceptions import InvalidTag
 
+from webhooks.core.errors import SecretUnsealError
 from webhooks.domain.secrets import SealedSecret
 from webhooks.security.encryption import EnvelopeCipher
 from webhooks.security.key_provider.local import LocalKeyProvider
@@ -51,7 +52,7 @@ async def test_another_context_or_a_changed_byte_fails() -> None:
 
 async def test_another_master_key_cannot_open_it() -> None:
     sealed = await _cipher().seal(SECRET, CONTEXT)
-    with pytest.raises(ValueError, match="not loaded"):
+    with pytest.raises(SecretUnsealError, match="not loaded"):
         await _cipher().open(sealed, CONTEXT)
 
 

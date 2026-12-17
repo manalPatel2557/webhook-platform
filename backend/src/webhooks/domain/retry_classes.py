@@ -29,6 +29,7 @@ class ErrorClass(StrEnum):
     REDIRECT = "redirect"  # any 3xx; redirects are never followed (FR-DEL-09)
     HTTP = "http"  # a non-2xx, non-3xx status code
     SSRF_BLOCKED = "ssrf_blocked"
+    KEY_UNAVAILABLE = "key_unavailable"  # wrapping master key is not loaded
 
 
 class RetryClassConfigError(WebhookError):

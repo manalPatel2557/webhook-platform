@@ -79,6 +79,12 @@ async def test_usage_meters_messages_attempts_and_bytes(
     assert body["totals"]["messages_accepted"] == 10
     assert body["totals"]["delivery_attempts"] == 13
     assert body["totals"]["bytes_delivered"] == 10 * body_size
+    # 23 writes spread over up to 16 shard rows (migration 0020), summed back into one day.
+    # All 23 on one shard has probability 16**-22.
+    assert len(body["data"]) == 1
+    assert (
+        await owner.fetchval("SELECT count(*) FROM daily_usage WHERE tenant_id = $1", tenant_id) > 1
+    )
 
     # CSV export returns the exact same day row.
     csv_res = client.get("/v1/usage?format=csv", headers=headers)
@@ -157,7 +163,7 @@ async def test_plan_limits_block_overage_with_429_and_store_nothing(
     assert msg_count == 2
     assert (
         await owner.fetchval(
-            "SELECT messages_accepted FROM daily_usage WHERE tenant_id = $1", tenant_id
+            "SELECT SUM(messages_accepted) FROM daily_usage WHERE tenant_id = $1", tenant_id
         )
         == 2
     )

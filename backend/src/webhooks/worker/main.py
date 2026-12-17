@@ -86,7 +86,11 @@ async def run() -> None:
     cipher = EnvelopeCipher(key_provider.from_env())
     retention_days = int(os.environ.get("WEBHOOK_RETENTION_DAYS", "30"))
     internal_ssl = client_ssl_from_env()
-    connect_args = {"ssl": internal_ssl} if internal_ssl is not None else {}
+    # jit off: the claim query's estimated cost crosses jit_above_cost, and compiling it took
+    # ~1.7 s per claim while its endpoints stayed locked (benchmarks.md run 5)
+    connect_args: dict[str, object] = {"server_settings": {"jit": "off"}}
+    if internal_ssl is not None:
+        connect_args["ssl"] = internal_ssl
     engine = create_async_engine(
         os.environ["WEBHOOK_WORKER_DATABASE_URL"], connect_args=connect_args
     )

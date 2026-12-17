@@ -4,6 +4,85 @@ Every run states its conditions (NFR-PERF-06). Queue latency and HTTP latency ar
 separately; both come from the database (`tools/load-tests/delivery.sql`), because V1.0 has no
 metrics (CR-05).
 
+## Run 6 — 18 December 2026, V2 optimised + worker JIT off, against V1 and V2 of run 4
+
+Run 5's code plus `jit = off` on the worker's connections (diagnosis below). Same driver, overlays
+and conditions as runs 4 and 5; each scenario once, on a fresh stack.
+
+| Measure | V1 (run 4) | V2 (run 4) | V2 + JIT off (run 6) |
+| --- | --- | --- | --- |
+| Lag, 5 msg/s: queue p95 | 243 ms | 250 ms | **237 ms**; 1,202/1,202 |
+| Noisy neighbour: B's queue p95 | 255 ms (+4.7%) | 1,362 ms (+444%) | **255 ms** (+7.8% on this run's lag, +5.0% on V1's); 1,200/1,200; postgres 15% |
+| Worker kill, 20 msg/s | 6 re-attempted after 60.3 s; queue p95 92 s | 0 re-attempted; p95 4.7 s | **4 re-attempted after 60.4 s** (lease), no duplicate 2xx; 7,202/7,202; queue p95 5.6 s |
+| Peak 500/s: accepted | 65.9 msg/s, 1.03% errors | 66.3 msg/s, 0% | **88.0 msg/s**, 0.23% errors |
+| Peak: delivery | 2,093 attempts (≈16/s) | 286 (≈2/s) | **2,356** (≈18/s) |
+| Sustained 100/s, 10 min: accepted | 65.1 msg/s, 0.81% errors | 52.0 msg/s, 0.07% | **71.9 msg/s**, 0.64% errors |
+| Sustained: delivery | 10,587 attempts (≈17.6/s) | 773 (≈1.3/s) | **9,948** (≈16.6/s) |
+| CPU, sustained at 5 min | api 406%, postgres 317%, workers 5–89% | api 393%, postgres 459%, workers 0–7% | api 410%, postgres 344%, workers 5–68% |
+
+V2 now matches V1 on delivery, ingests 10–35% more, and the noisy-neighbour regression is gone
+(B's rise is at the 5% line of NFR-REL-03: within this laptop's run-to-run noise, so repeat runs
+decide met or missed). Worker-kill lease recovery was exercised for the first time on V2 and is
+within NFR-REL-05's 2 minutes. Still missed by both versions: NFR-PERF-01 (p99 < 50 ms at
+500/s) and NFR-PERF-02 (1,000 msg/s, < 0.1% errors) on this hardware.
+
+## Run 5 — 18 December 2026, V2 optimised (`v2-optimize`) against run 4's V2
+
+Run 4's conditions, driver and overlays unchanged (including `WEBHOOK_PLAIN_OWNER=false`), one
+fresh stack per scenario, each scenario once. Code: `main` (`10c6761`) plus migration 0020
+(`daily_usage` sharded over 16 rows per tenant and day), one transaction per message when the
+tenant does not encrypt payloads, and the rate-limit counts skipped for endpoints without a limit.
+
+| Measure | Run 4 V2 | Run 5 V2 optimised | Change |
+| --- | --- | --- | --- |
+| Peak, 500/s offered: accepted | 66.3 msg/s (7,957), p99 34.4 s | **97.9 msg/s** (11,747), p99 29.5 s, 0.05% errors | **+48%** |
+| Sustained, 100/s for 10 min: accepted | 52.0 msg/s, 0.07% errors, p99 40.9 s | **85.5 msg/s**, 0.17% errors, p99 31.4 s | **+64%** (V1: 65 msg/s); errors above the 0.1% target |
+| Delivery under load | Peak 286 attempts (≈2/s); sustained 773 (≈1.3/s) | Peak 1,227 (≈10/s); sustained 1,943 (≈3.2/s) | 2.5–4× better, still far below V1's 16–17/s |
+| Lag, 5 msg/s (NFR-PERF-03) | Queue p95 250 ms | Queue p95 244 ms, p99 269 ms; 1,200/1,200 | Same |
+| Worker kill, 20 msg/s | Queue p95 4.7 s; 0 re-attempted | Queue p95 **281 ms**, max 737 ms; 7,200/7,200; 0 re-attempted | Better; lease recovery still not exercised |
+| Noisy neighbour, B's p95 lag | 1,362 ms | **5,360 ms**, p99 7.1 s; 1,202/1,202 | **Worse**, see note |
+| CPU at 5 min, sustained | api 393%, postgres 459%, workers 0–7% | api 406%, postgres 380%, workers 0.4–8% | Workers still idle |
+
+Notes:
+
+- Ingestion gained most: the per-message transaction and the hot usage row were the limit there.
+- Delivery under load is still starved with idle workers and a busy PostgreSQL: 20 send slots at
+  about 70 ms HTTP could do far more than 10/s, so the cost is in the claim and RECORD statements
+  while PostgreSQL is saturated. Not yet diagnosed; next step is `pg_stat_statements` or lock waits
+  during the sustained run.
+- Noisy neighbour: in this run tenant B's API p95 was 1.0 s (run 4: 106 ms) at the same load, which
+  points to machine noise as well as delivery; tenant A again made almost no attempts (42 against
+  run 4's 24; its endpoints' breakers open, FR-DEL-07). Repeat this scenario before drawing a
+  conclusion.
+
+### Delivery diagnosis (18 December 2026): JIT on the claim query
+
+Profile: 100 msg/s for 4 min, 4 workers, `pg_stat_statements` and `pg_stat_activity` samples
+(driver `profile.sh`, overlay enabling `pg_stat_statements`; not committed).
+
+- Workers waited on `Lock: tuple` (the endpoint rows). RECORD's `lock_for_record` averaged 640 ms
+  and CLAIM 3 (`_LEASE`) 733 ms.
+- On an idle database with 24k pending jobs, `_LEASE` took 1.7 s, of which **1.65 s was LLVM JIT
+  compilation** (150 functions, inlining and optimisation); with `jit = off` it took 53 ms. V2's
+  ordered-delivery `NOT EXISTS` subplan is costed as a sequential scan per row, which lifts the
+  estimate to about 840k, above `jit_above_cost` (100k) and the inline/optimise thresholds (500k).
+  Each claim compiled for 1.7 s while holding its endpoints, and RECORD queued behind it. V1's
+  query stayed under the threshold.
+- Fix: the worker connects with `server_settings={"jit": "off"}` (`worker/main.py`).
+
+| Same profile | JIT on | JIT off |
+| --- | --- | --- |
+| `_LEASE` mean | 733 ms | **15.5 ms** |
+| `lock_for_record` mean | 640 ms | 174 ms |
+| Jobs delivered in 4 min | 1,820 (≈7.6/s) | **4,927 (≈20.5/s)**, above V1's 16–17/s |
+| Ingestion accepted | 81.7 msg/s, 0.05% errors | 68.7 msg/s, 0.45% errors |
+| CPU | postgres 228%, workers 2–18% | postgres 282%, workers 3–76% |
+
+What is left: RECORD still waits about 170 ms on its endpoint row, the per-endpoint lock order of
+DB-15 with 2 endpoints (run 3). Ingestion fell as delivery took a share of PostgreSQL. CLAIM 3
+still reads every pending job of an endpoint to pick 10 (30 ms at 12k per endpoint), which grows
+with the backlog. Each figure is from one run.
+
 ## Run 4 — 17 December 2026, V1 (`v1.1.0`) versus V2 (`main`), NFR-PERF-07
 
 ### Conditions (identical for both versions, NFR-PERF-06)

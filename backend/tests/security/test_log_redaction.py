@@ -25,7 +25,7 @@ BACKEND = Path(__file__).parents[2]
             "hunter2",
         ),
         ("Authorization: Bearer abc123", "Bearer [REDACTED]", "abc123"),
-        ("secret whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", "secret [REDACTED]", "whsec_MfKQ"),
+        ("secret whsec_TEST-ONLY-not-a-real-secret", "secret [REDACTED]", "whsec_TEST"),
         ("key whk_live_0123456789abcdef", "key [REDACTED]", "whk_live"),
     ],
 )

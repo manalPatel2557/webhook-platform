@@ -17,8 +17,8 @@ from webhooks.security.redaction import MASK, MAX_BYTES, redact
         (b'{"nested": [{"client_secret": "s3"}]}', "s3"),
         (b'{"cut off": "here", "access_token": "zz9', "zz9"),  # truncated JSON
         (
-            b"echo whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw back",
-            "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+            b"echo whsec_TEST-ONLY-not-a-real-secret back",
+            "whsec_TEST-ONLY-not-a-real-secret",
         ),
         (b"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln here", "eyJhbGciOiJIUzI1NiJ9"),
         (b"stripe key sk_live_51Habcdefgh", "sk_live_51Habcdefgh"),

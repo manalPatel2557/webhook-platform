@@ -29,7 +29,9 @@ export async function setTenant(tenantId: string): Promise<void> {
 
 export async function clearSession(): Promise<void> {
   const jar = await cookies();
-  for (const name of [ACCESS, REFRESH, TENANT]) jar.delete(name);
+  jar.delete({ name: ACCESS, path: "/" });
+  jar.delete({ name: REFRESH, path: "/api" });
+  jar.delete({ name: TENANT, path: "/" });
 }
 
 async function refresh(): Promise<string | null> {

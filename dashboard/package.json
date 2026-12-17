@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test \"lib/**/*.test.mjs\""
+    "test": "node --experimental-strip-types --experimental-test-module-mocks --test \"lib/**/*.test.mjs\""
   },
   "dependencies": {
     "next": "^16.0.0",

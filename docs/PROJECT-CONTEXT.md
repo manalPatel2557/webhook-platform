@@ -1,6 +1,6 @@
 # Project context and V1 build scope
 
-Handoff for Claude Code and for any new chat. It summarises everything decided so far, says exactly what to build in V1 and what not to, and records how the author wants to work. The detailed source of truth is `docs/sdlc/SDLC-record.md` (planning, requirements RB-1.4, design DS-1.5). If this file and the SDLC record disagree, the SDLC record wins.
+Handoff for Claude Code and for any new chat. It summarises everything decided so far, says exactly what to build in V1 and what not to, and records how the author wants to work. The detailed source of truth is `docs/sdlc/SDLC-record.md` (planning, requirements RB-1.6, design DS-1.5). If this file and the SDLC record disagree, the SDLC record wins.
 
 Last updated: 11 December 2026.
 
@@ -27,7 +27,7 @@ A self-hostable, multi-tenant webhook delivery platform. SaaS companies send eve
 
 | Topic | Decision |
 | --- | --- |
-| Baselines | Requirements **RB-1.4** (108 requirements: 67 functional, 27 non-functional, 14 data rules). Design **DS-1.5**. Any change goes through a change request (SDLC record B.16) |
+| Baselines | Requirements **RB-1.6** (134 requirements: 82 functional, 38 non-functional, 14 data rules; CR-19 added the V2 scope). Design **DS-1.5**. Any change goes through a change request (SDLC record B.16) |
 | CR-01 (accepted) | A 429 pauses the whole endpoint until its `Retry-After` (5 s default); in-flight requests finish; afterwards one request at a time until a request **started after** the pause succeeds; a later 429 may extend the pause, never shorten it |
 | CR-02 (accepted) | Seven editorial fixes to the requirements |
 | CR-03 (accepted) | Signatures: HMAC `v1` by default from V1.0; ed25519 **`v2a`** per endpoint from **V1.1** (FR-SEC-07). `v2a` signs `{endpoint id}.{webhook-id}.{timestamp}.{body}` → SHA-256 → pure ed25519; keys `whsk_` (private, never revealed) and `whpk_` (public). Official libraries do not cover `v2a`, so contract tests use verifiers written from the spec |
@@ -136,8 +136,8 @@ FR-AUTH-03 (refresh tokens), FR-AUTH-04 (invites and roles), FR-SEC-02 (rotation
 - **Built 2026-12-16, not yet verified (all nine Shoulds, CR-17):** migration `0009` (`endpoints.rate_limit`, `applications.endpoint_quota`, `passkey_credentials`, `passkey_challenges`). FR-AUTH-02: `security/webauthn.py`, `/v1/auth/passkeys/{register,login}[/options]`, dashboard buttons (`dashboard/lib/passkey.ts`). FR-DEL-08 and FR-END-04: `max_in_flight`, `rate_limit` on endpoints, enforced in CLAIM 3. FR-DEL-10: byte bound in `worker/dispatcher.py`. FR-END-05: `disable_failing` in the maintenance pass. FR-END-07: `set-endpoint-quota` admin command. FR-OPS-06: `core/config.py`. FR-OPS-02: `verify-audit` admin command. FR-LOG-05: `GET .../endpoints/{id}/attempts/stream` and the live attempts table.
 - **Could, only if time remains:** FR-APP-03 (JSON Schema validation), FR-SEC-05 (payload encryption at rest), FR-END-08 (custom headers).
 - **Built 2026-12-16, not yet verified (all three Coulds, CR-18):** migration `0010` (`event_types.schema`, sealed `endpoints.headers_*` and `header_names`, `tenants.encrypt_payloads`, sealed `messages.body_*` and a new size check). FR-APP-03: `schema` on routes 15 and 17, checked against `data` at ingestion (`services/json_schema.py`, 422 `schema_mismatch`). FR-END-08: `headers` on routes 19 and 22, shown as `********`, opened by the worker and sent under the platform's headers. FR-SEC-05: `encrypt_payloads` on `PATCH /v1/tenant`; bodies sealed at ingestion, opened by the worker and by route 30. API only, no dashboard controls.
-- **Won't in V1:** inbound webhooks, payload transformations, non-HTTP destinations, ordered delivery, egress proxy and mTLS, Kubernetes, billing, GET-parameter delivery, any auth-disable switch.
-- **V2 (separate later phase):** Kafka, microservices, Kubernetes with KEDA, egress proxy, mTLS, S3-compatible archive, OpenTelemetry. Measure the improvement over V1.
+- **Won't in V1, now V2 (CR-19, 2026-12-17):** inbound webhooks, declarative transformations, Kafka and S3 destinations, ordered delivery, egress proxy and mTLS, Kubernetes, usage metering and plans (no payments). **Never:** GET-parameter delivery, any auth-disable switch.
+- **V2 (CR-19), in sprints S0 to S10 (SDLC record C.11.5):** S0 verify V1.1/Shoulds/Coulds; S1 ZAP, Toxiproxy, SBOM and cosign, hardened images, response-header capture; S2 ordered delivery, usage and plans; S3 inbound; S4 transformations; S5 OpenTelemetry, ML-DSA signatures, post-quantum TLS; S6 S3 archive and destination; S7 Kafka queue and destination; S8 service split, egress proxy, mTLS; S9 Kubernetes, KEDA, Terraform; S10 V1-versus-V2 benchmark and release. Requirements: SDLC record B.7.12 and section 8 "V2 additions". **Do not start S1 before S0 is done.**
 
 ## 5. Rules for writing code
 

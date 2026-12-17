@@ -198,6 +198,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 
 ## Open questions
 
+- **V2 scope (CR-19, 2026-12-17).** Every Won't and V2 item from the planning drafts is now a V2 requirement, built in sprints S0 to S10 (SDLC record C.11.5). Each sprint opens with its own design and ADRs. Open choices: transformation template language (S4), ML-DSA library and scheme label (S5), MinIO, SeaweedFS or Garage (S6), Kafka or Redpanda and how leases and fencing map onto a log (S7), kind or k3d (S9). Check memory on the 16 GB laptop before S7.
 - **V1.1 verification prep (2026-12-16, nothing run).** Added tests: RLS policy shape for every tenant table, refresh-token expiry and a concurrent double refresh, stale-lease fencing for every outcome, invitation used/revoked/expired/already-member, portal cross-tenant and admin routes; dashboard `node --test` for `lib/api.ts` and `act()`. CI: test reports uploaded, dashboard `npm test` + `npm audit`, Trivy also scans the dashboard image. Suspected defects for Phase 2 are in `HANDOFF.local.md` §7 (dashboard logout leaves the `/api`-path refresh cookie; parallel 401s refresh the same token and trip reuse detection; per-IP rate limit sees Caddy's address; tenant purge deletes an in-flight job's open attempt).
 - **V1.1 (2026-12-16) is written but untested.** Not run: any test, lint, types, import contracts, openapi regeneration, `npm install` / `next build`. Expect fixes on the first run.
 - V1.1 gaps chosen on purpose: no email verification (an invitation is accepted by whoever is signed in with the invited email); jobs dead-lettered by the claim's settle statement (expired lease after the 10th attempt) send no notice; the `v2a` Go verifier was not written (Python and Node only); the dashboard has no lock file.
@@ -205,7 +206,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 - DR-13's checkpoint export reads `audit_chain_heads` as the owner, which works only while the owner bypasses RLS (superuser in the local image); a plain owner role needs a lookup function for it.
 - Readiness of the worker still fails whenever the key provider cannot wrap, even if cached keys would let it deliver (FR-SEC-06 says "no cached key"); decide whether that is acceptable.
 
-- OWASP ZAP is listed in the tech table and the `security.yml` tree comment but is not in the NFR-SEC-02 gate; it needs a running stack. Left out of M7 block 3; decide whether it is V1.0 or later. **Not yet recorded in the SDLC record.**
+- OWASP ZAP (answered by CR-19: NFR-SEC-12, sprint S1) is listed in the tech table and the `security.yml` tree comment but is not in the NFR-SEC-02 gate; it needs a running stack. Left out of M7 block 3; decide whether it is V1.0 or later. **Not yet recorded in the SDLC record.**
 - pip-audit checks the runtime dependencies (what ships), not the dev extras. Dependencies are not locked (T29 says "locked"): a lock file would make audits reproducible.
 - An archived event type keeps its name (it is the primary key), so registering it again gets 409, and there is no route to restore it. Should POST of an archived name restore it instead?
 

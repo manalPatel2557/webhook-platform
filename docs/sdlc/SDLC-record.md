@@ -5,8 +5,8 @@ Manal Patel · compiled 10 December 2026
 | SDLC stage | Baseline | Status |
 | --- | --- | --- |
 | Planning | Planning record (5–9 December 2026) | Complete; kept as written, with what later phases changed listed in A.20 |
-| Requirements analysis | RB-1.4: 67 functional, 27 non-functional, 14 data rules | Frozen; CR-01 to CR-04 accepted and applied (B.16.1) |
-| Design | DS-1.5 | Complete; coding starts at milestone M1 (C.11.4) |
+| Requirements analysis | RB-1.6: 82 functional, 38 non-functional, 14 data rules | Frozen; CR-01 to CR-04 (B.16.1), CR-05 to CR-18 (B.16.2) and CR-19, the V2 scope (B.16.3), accepted and applied |
+| Design | DS-1.5 | Complete for V1; V2 is designed sprint by sprint (C.11.5) |
 
 **How to read this file.** The three parts keep their own section numbers, prefixed A, B and C in the headings. Inside a part, "section 7" or "5.6" means that part's own section; references to another part name it ("Part B section 10"). Requirement IDs (FR-, NFR-, DR-, UC-) come from Part B, and design decisions (DB-, T, ADR) from Part C. Where planning and a later part disagree, the later part wins. Diagrams are Mermaid and render on GitHub and most Markdown viewers.
 
@@ -1107,7 +1107,7 @@ Seven actors interact with V1: four start interactions (primary) and three are c
 
 ### B.7 Functional requirements
 
-V1 has 67 functional requirements in 11 groups: 55 Must, 9 Should, 3 Could. Priority is MoSCoW; Source gives the elicitation technique (T1–T5, section 2), P for a decision made in the planning phase, or R for the AI-assisted reviews (ChatGPT) incorporated in RB-1.1 to RB-1.3.
+V1 has 67 functional requirements in 11 groups: 55 Must, 9 Should, 3 Could. CR-19 adds 15 for V2 (B.7.12). Priority is MoSCoW; Source gives the elicitation technique (T1–T5, section 2), P for a decision made in the planning phase, or R for the AI-assisted reviews (ChatGPT) incorporated in RB-1.1 to RB-1.3.
 
 #### B.7.1 Authentication and access (FR-AUTH)
 
@@ -1231,6 +1231,28 @@ V1 has 67 functional requirements in 11 groups: 55 Must, 9 Should, 3 Could. Prio
 | FR-API-02 | Pagination uses opaque cursors bound to their sort order and filters; a mismatched cursor returns `400` | M | T1 |
 | FR-API-03 | Creating a resource with an ID or external ID that exists returns `409 Conflict` | M | T1 |
 
+#### B.7.12 V2 additions (CR-19)
+
+Added by CR-19 (B.16.3): the Won't and V2 items of the planning record (A.11, A.12, A.14.3, A.17) and the database draft, which the author decided to build. Priority **V2** means Must for the V2 release; the sprint that builds each is in Part C section 11.5. Source: P (planning record), W (the Won't list in section 11), D (database design draft, `response_headers_safe`).
+
+| ID | Requirement | Pri | Source |
+| --- | --- | --- | --- |
+| FR-INB-01 | A tenant can create an inbound source on an application; it gets its own ingest URL `POST /v1/in/{source id}`, which needs no API key, accepts JSON bodies only (415 otherwise) and the same 256 KiB limit as FR-ING-04 | V2 | W |
+| FR-INB-02 | Each source verifies the sender: Standard Webhooks `v1`, or HMAC-SHA256 over the raw body with a configured header name and encoding. Unsigned, mis-signed or stale (timestamp more than 5 minutes off) requests get 401 and store nothing. Source secrets are sealed like signing secrets (FR-SEC-01) | V2 | W, T4 |
+| FR-INB-03 | An accepted inbound request becomes a message of the source's event type, deduplicated by the sender's message ID for 24 hours (as FR-ING-02), and is delivered to the application's endpoints through the normal pipeline | V2 | W |
+| FR-TRN-01 | An endpoint can carry a transformation: a declarative template (select, rename, constant and nested fields) applied to the message `data`. No user code, network or file access; template at most 16 KiB; output within the message size limit | V2 | W |
+| FR-TRN-02 | The transformed body is computed once when the job is created (ingestion or replay), stored as that job's exact bytes, then signed and delivered as stored (DB-07). A template error fails the job with class `transform_error` and sends nothing | V2 | W |
+| FR-DST-01 | An endpoint can deliver to a Kafka topic instead of an HTTP URL: one record per message, key = message ID or ordering key, headers `webhook-id`, `webhook-timestamp`, `webhook-signature`. Broker addresses pass the same address checks as URLs (FR-END-02); retry classes apply as for HTTP | V2 | W, P |
+| FR-DST-02 | An endpoint can deliver to an S3-compatible bucket: one object per message under `{prefix}/{yyyy}/{mm}/{dd}/{message id}.json`, signature headers as object metadata. Credentials are sealed like signing secrets; address checks and retry classes as FR-DST-01 | V2 | W, P |
+| FR-DEL-15 | An endpoint can turn on ordered delivery by ordering key (the endpoint as a whole, or an `ordering_key` given at ingestion): at most one job per key is in flight, and a job starts only after every earlier job with that key has succeeded, been dead-lettered or been cancelled | V2 | W |
+| FR-BIL-01 | Usage is metered per tenant per UTC day: messages accepted, delivery attempts and bytes delivered | V2 | W |
+| FR-BIL-02 | Each tenant has a plan with monthly limits on messages, applications and endpoints, set by the operator CLI; ingestion over the message limit gets 429 `plan_limit`. No payment processing (C-01) | V2 | W |
+| FR-BIL-03 | Owners and admins can read daily usage for a date range through `GET /v1/usage`, as JSON or CSV | V2 | W |
+| FR-LOG-07 | Each attempt stores the receiver's response headers from an allowlist (`content-type`, `content-length`, `retry-after`, `x-request-id`), at most 4 KB, redacted like excerpts (DR-05) | V2 | D |
+| FR-SEC-08 | An endpoint can sign with a post-quantum scheme, ML-DSA-65 (FIPS 204), through the versioned header (FR-SEC-04). The scheme label and library are decided by ADR; it is outside Standard Webhooks, so it is contract-tested with verifiers written from the platform's specification in Python, JavaScript and Go | V2 | P (A.11.1) |
+| FR-OPS-08 | Requests are traced with OpenTelemetry from the API through the queue to the outbound request (trace context stored on the job), exported to a collector in an opt-in Compose profile; spans carry no secrets, bodies or URL query strings (FR-OPS-07) | V2 | P |
+| FR-OPS-09 | Before retention deletes messages and attempts (DR-08), they are archived to S3-compatible storage, encrypted, one object per tenant per day; an admin command fetches and decrypts one tenant-day | V2 | P |
+
 ### B.8 Non-functional requirements
 
 V1 has 27 non-functional requirements: 21 release gates that must pass, and 6 performance targets that are measured and published but do not block release. Performance figures assume the reference machine: a 16 GB laptop running the full Docker Compose stack, with the chaos receiver as the customer server.
@@ -1266,6 +1288,22 @@ V1 has 27 non-functional requirements: 21 release gates that must pass, and 6 pe
 | NFR-PORT-01 | Gate | The whole system starts with `docker compose up` on the reference machine | Manual check |
 | NFR-COMP-01 | Gate | `v1` signatures verify with the official Standard Webhooks libraries for Python, JavaScript and Go; `v2a` signatures, which the official libraries do not cover, verify with independent verifiers written from the specification in the same three languages | Contract test |
 | NFR-COST-01 | Gate | Building, testing and demoing V1 costs ₹0 | Review |
+
+**V2 additions (CR-19).** All gates of the V2 release unless marked; NFR-COST-01 and the reference machine also apply to V2.
+
+| ID | Class | Requirement | Measured by |
+| --- | --- | --- | --- |
+| NFR-SCAL-02 | Gate | The delivery queue can run on Kafka (or Redpanda, by ADR) behind the `JobQueue` port. Messages reach it through a transactional outbox, so ingestion stays one PostgreSQL transaction; leases, fencing (FR-DEL-05) and "no lock during HTTP" (FR-DEL-14) still hold | Reliability suite run on both queues |
+| NFR-SCAL-03 | Gate | The monolith splits into four deployables: ingestion API, management and portal API, delivery workers, egress proxy. Each starts, scales and fails on its own; table ownership (Part C 5.3) becomes the service boundary | Start-up checks; failure-isolation test |
+| NFR-SCAL-04 | Gate | The system runs on a local Kubernetes cluster (kind or k3d), and KEDA scales delivery workers on queue depth between 1 and a configured maximum | Scaling test under k6 load |
+| NFR-SEC-07 | Gate | Workers reach the internet only through the egress proxy, which applies the address rules of FR-END-02 and FR-DEL-09 itself; a worker cannot reach internal services directly | Test: direct egress from a worker fails |
+| NFR-SEC-08 | Gate | Traffic between services uses mTLS with certificates from an internal CA; plain or wrongly certified connections are refused | Security suite |
+| NFR-SEC-09 | Gate | The public edge offers hybrid post-quantum TLS key exchange (X25519MLKEM768) and still serves classic clients | TLS test naming the negotiated group |
+| NFR-SEC-10 | Gate | Images are minimal (distroless where possible), run non-root, with a read-only root filesystem and all capabilities dropped; Kubernetes network policies deny by default | Image scan; start-up test; policy test |
+| NFR-SEC-11 | Gate | Every release image has an SBOM (Syft) and a cosign signature, and deployment refuses unsigned images; dependencies and base images are pinned (lockfiles, image digests) | Release workflow |
+| NFR-SEC-12 | Gate | A dynamic scan (OWASP ZAP API scan against `openapi.json`) runs in CI with no high findings | CI job |
+| NFR-MAIN-04 | Gate | The Kubernetes deployment is code (Terraform), recreated from nothing by one command | Clean-cluster check |
+| NFR-PERF-07 | Target | V2 is benchmarked against V1 on the same machine and load (throughput, ingestion p99, delivery lag, noisy-neighbour impact, recovery after a worker kill) and the comparison is published, including where V2 is worse | Benchmark report |
 
 ### B.9 Data requirements
 
@@ -1474,19 +1512,20 @@ V1.0 is done when its 40 Must requirements pass with every release gate that app
 | If time remains (Could) | FR-APP-03, FR-SEC-05, FR-END-08; moved to V2 if not started | 3 |
 | Non-functional | Gates apply to every release for the features it contains; targets are measured from V1.0 onward | 27 |
 | Won't (V1) | Listed below; not re-added without a change request | 8 items |
+| V2 (CR-19, sprints in Part C 11.5) | FR-INB-01 to 03; FR-TRN-01, 02; FR-DST-01, 02; FR-DEL-15; FR-BIL-01 to 03; FR-LOG-07; FR-SEC-08; FR-OPS-08, 09; NFR-SCAL-02 to 04; NFR-SEC-07 to 12; NFR-MAIN-04; NFR-PERF-07 | 26 |
 
 **Won't in V1**
 
 | Item | Reason | Planned |
 | --- | --- | --- |
-| Receiving (inbound) webhooks | Different product; doubles scope | Not planned |
-| Payload transformations | Scope; security review needed for user code | Not planned |
-| Non-HTTP destinations (queues, object storage) | HTTP covers the core problem | Possibly V2 |
-| Ordered (FIFO) delivery per endpoint | Needs partitioned log | V2 with Kafka |
-| Egress proxy and mTLS | Microservice concerns | V2 |
-| Kubernetes and autoscaling | Not needed at laptop scale | V2 |
-| Billing and usage plans | Not a portfolio goal | Not planned |
-| Payload delivery as GET parameters; auth-disable switch | Against the spec; unsafe | Never |
+| Receiving (inbound) webhooks | Different product; doubles scope | V2 (CR-19): FR-INB-01 to 03 |
+| Payload transformations | Scope; security review needed for user code | V2 (CR-19): FR-TRN-01, 02, declarative templates only, no user code |
+| Non-HTTP destinations (queues, object storage) | HTTP covers the core problem | V2 (CR-19): FR-DST-01, 02 |
+| Ordered (FIFO) delivery per endpoint | Needs partitioned log | V2 (CR-19): FR-DEL-15 |
+| Egress proxy and mTLS | Microservice concerns | V2 (CR-19): NFR-SEC-07, 08 |
+| Kubernetes and autoscaling | Not needed at laptop scale | V2 (CR-19): NFR-SCAL-04, NFR-MAIN-04 |
+| Billing and usage plans | Not a portfolio goal | V2 (CR-19): FR-BIL-01 to 03, metering and plan limits without payments |
+| Payload delivery as GET parameters; auth-disable switch | Against the spec; unsafe | Never; kept out of CR-19 |
 
 ### B.12 Acceptance criteria
 
@@ -1554,6 +1593,26 @@ Each of the 55 Must functional requirements has at least one Given/When/Then cri
 | FR-API-01 | Invalid body on any route | Error returned | Body has `code`, `message`, `request_id`, and `details` per field |
 | FR-API-02 | Cursor from a list sorted by `created_at` | Reused with another filter | 400 `cursor_mismatch` |
 | FR-API-03 | An application with external ID `billing` exists | Another is created with external ID `billing` | 409 `conflict` |
+
+**V2 acceptance criteria (CR-19).** One per V2 functional requirement; each becomes at least one automated test in its sprint.
+
+| ID | Given | When | Then |
+| --- | --- | --- | --- |
+| FR-INB-01 | An inbound source | A 300 KiB or a non-JSON body is posted to its URL | 413 or 415; nothing stored |
+| FR-INB-02 | A source using `v1` | A request arrives with a wrong signature, or a valid one 6 minutes old | 401; no message, no job |
+| FR-INB-03 | A signed request accepted once | The sender retries it with the same message ID | 2xx; still one message and one job per endpoint |
+| FR-TRN-01 | A template that reads a file, calls a URL or exceeds 16 KiB | It is saved | 422; the endpoint is unchanged |
+| FR-TRN-02 | An endpoint with a template | A message is sent and delivered twice (retry) | Both attempts carry the same transformed bytes, and the signature verifies over them |
+| FR-DST-01 | A Kafka endpoint whose broker resolves to 10.0.0.5 | It is saved | 422 `ssrf_blocked`, as for an HTTP URL |
+| FR-DST-02 | An S3 endpoint | A message is delivered | One object at the documented key whose bytes equal the stored body |
+| FR-DEL-15 | Ordered endpoint, messages A then B with one key, A failing | Four workers run and one is killed | B starts only after A succeeds or is dead-lettered |
+| FR-BIL-01 | A tenant sends 10 messages, 3 attempts fail then succeed | Usage is read | Day row shows 10 messages and 13 attempts |
+| FR-BIL-02 | A plan limit of 100 messages a month, 100 used | Message 101 is sent | 429 `plan_limit`; nothing stored |
+| FR-BIL-03 | A viewer | Calls `GET /v1/usage` | 403 |
+| FR-LOG-07 | A receiver returns `set-cookie` and `x-request-id` | The attempt is read | `x-request-id` is stored; `set-cookie` is not |
+| FR-SEC-08 | An endpoint using the ML-DSA scheme | A message is delivered | The three spec-based verifiers accept it and reject a tampered body |
+| FR-OPS-08 | A message sent with tracing on | Its trace is read | One trace spans API, job and outbound request; no secret, body or query string appears in any span |
+| FR-OPS-09 | Messages past retention | Retention runs | The tenant-day is in the archive, decrypts with the admin command, and only then are the rows deleted |
 
 ### B.13 Constraints and assumptions
 
@@ -1640,7 +1699,7 @@ Every one of the 108 requirements maps to a module in the repository structure a
 | DR-09 | `domain/delivery_state.py` | Unit tests of allowed transitions |
 | DR-11, DR-13, DR-14 | Backup service in `docker-compose.yml` | Restore test before release; key backup and audit checkpoint checked against the operator guide (audit checkpoint from V1.1, CR-06) |
 
-Every module named here is in the design's repository structure (Part C section 1).
+Every module named here is in the design's repository structure (Part C section 1). The V2 requirements (CR-19) get their rows here when their sprint's design is written (Part C 11.5).
 
 ### B.15 Validation review
 
@@ -1828,6 +1887,16 @@ Accepted by the author on 14 December 2026 during M7 (no GitHub issues were open
 | CR-16 | Access tokens live 15 minutes and refresh tokens 30 days, rotated on every use; logout revokes the whole family. The dashboard keeps both in HttpOnly, Secure, SameSite=Strict cookies on its own server side and proxies API calls (`/api/proxy`), requiring `x-dashboard: 1` on writes | DB-14 replacement (FR-AUTH-03); refresh lifetime was not specified | DB-14, C.8.2 |
 | CR-17 | The nine Shoulds as built: the endpoint rate limit (FR-END-04) caps each claim at the limit less attempts started and jobs leased in the last second; the worker's byte bound (FR-DEL-10) is 16 MiB of bodies and may be exceeded by one claim; the endpoint quota (FR-END-07) is a column on `applications` set by `webhooks.cli.admin set-endpoint-quota`; the attempt stream (FR-LOG-05) polls every 2 s and ends after 5 minutes; passkey login uses discoverable credentials with user verification required (FR-AUTH-02) | Mechanisms were not specified | FR-END-04, FR-DEL-10, FR-END-07, FR-LOG-05, FR-AUTH-02 |
 | CR-18 | The three Coulds as built: an event type schema (FR-APP-03) is JSON Schema Draft 2020-12 over the message `data`, at most 64 KiB, local `$ref` only, mismatches answered 422 `validation_failed` with `schema_mismatch` details; custom headers (FR-END-08) are at most 20, stored lowercase as one sealed JSON object with context `tenant/endpoint/headers`, shown as `********`, and may not replace `content-type`, `host`, `user-agent`, `webhook-*` or hop-by-hop headers; payload encryption (FR-SEC-05) is a tenant setting (`encrypt_payloads`, owner only) applied to messages sent after it is turned on, each body sealed with its own data key and context `tenant/message/body`, `body_size` staying the plaintext size (migration 0010) | Mechanisms were not specified | FR-APP-03, FR-END-08, FR-SEC-05 |
+
+#### B.16.3 Change log: RB-1.5 to RB-1.6
+
+Accepted by the author on 17 December 2026. Source: a review of every file in the archive "Webhook Platform V1 — Requirements Analysis Report" (earlier drafts of this record, the design, the requirements report, the database design and the planning record). Every requirement ID in those drafts already exists here; what they add are the Won't and V2 items, now to be built.
+
+| CR | Change | Reason | Affected |
+| --- | --- | --- | --- |
+| CR-19 | V2 scope: 15 functional (B.7.12) and 11 non-functional (section 8, V2 additions) requirements, each with an acceptance criterion or measure, in sprints S0 to S10 (Part C 11.5). Seven Won't rows move to V2; GET-parameter delivery and the auth-disable switch stay Never. Transformations are declarative templates, not user code; billing is metering and plan limits, with no payments (C-01). Two items already designed but never built are scheduled in S1: the OWASP ZAP scan (now NFR-SEC-12) and Toxiproxy in the reliability suite (C.11.2) | Author's decision to build every planned feature | Sections 7, 8, 11, 12, 14; Part C 11.5; planning A.11.4, A.12, A.14.3, A.17 items 3 and 4 |
+
+**Counts after RB-1.6:** 134 requirements (82 functional: 55 Must, 9 Should, 3 Could, 15 V2; 38 non-functional; 14 data rules) and 75 acceptance criteria.
 
 ### Sources
 
@@ -3995,6 +4064,34 @@ This document is design baseline **DS-1.5**, for requirements baseline RB-1.4. T
 | M5 | Worker: claim, attempt start, renew, record, chaos receiver | 5.9 and 6.4 queue tests, including four workers and deadlock tests |
 | M6 | Logs and replay (routes 28–32), tenant deletion (route 34), health | Remaining V1.0 acceptance criteria |
 | M7 | Reliability, security and contract suites; backups; first benchmark | All V1.0 release gates in 11.2 |
+
+#### C.11.5 V2 sprint plan (CR-19)
+
+V2 follows V1 (A.12): first the new features on the existing monolith, where each is cheap to test on PostgreSQL, then storage, then the architecture moves that depend on them (Kafka before the service split, the split before Kubernetes). A sprint is a scope box, not a date (A.16.1). Each sprint:
+
+1. Starts with its design: rows in this Part (tables, routes, states, STRIDE rows in section 9, traceability in Part B 14), and an ADR for each open choice, raising the design baseline (DS-1.6, DS-1.7 and so on).
+2. Is built in small blocks with `/next-block`, each with its tests (the Part B 12 criterion or the section 8 measure), committed with its IDs.
+3. Ends when its exit criterion and every earlier gate pass (`verify-block -Mode release`).
+
+The architecture rules and invariants in `CLAUDE.md` still hold. Where a sprint must change one (S7, S8), its ADR says how the guarantee is kept.
+
+| Sprint | Theme | Requirements | Design work and open choices | Exit criterion |
+| --- | --- | --- | --- | --- |
+| S0 | Verify V1.1, Shoulds, Coulds | CR-12 to CR-18 (no new scope) | None; run the verification phase recorded in the handoff | Release verification green, reviewed and committed; V1 tagged |
+| S1 | Close V1 gaps; supply chain; image hardening | NFR-SEC-12 (ZAP); Toxiproxy in the reliability suite (NFR-REL-01, 02 as C.11.2 states); NFR-SEC-11; NFR-SEC-10 for images; FR-LOG-07 | Attempt column for safe headers; distroless images for api and worker | ZAP job green; reliability suite runs through Toxiproxy; images signed, with SBOM, read-only root filesystem |
+| S2 | Ordered delivery; usage and plans | FR-DEL-15; FR-BIL-01 to 03 | CLAIM rule for ordering keys (5.6) and its interaction with the breaker, 429 gate and replay; usage table; plan columns; route for usage | FR-DEL-15 test with four workers and a kill; plan-limit and usage tests |
+| S3 | Inbound webhooks | FR-INB-01 to 03 | Unauthenticated route: STRIDE rows, per-source rate limit, source secrets | Security suite covers unsigned, replayed, stale and oversized requests |
+| S4 | Transformations | FR-TRN-01, 02 | ADR: template language and where it runs (`domain/` stays pure Python); per-job body storage | Transformed bytes are what is signed and sent, on retry and replay |
+| S5 | Tracing and post-quantum cryptography | FR-OPS-08; FR-SEC-08; NFR-SEC-09 | ADR: ML-DSA library and scheme label; collector profile; Caddy key-exchange setting | Trace test with redaction; ML-DSA contract tests in three languages; TLS group test |
+| S6 | Object storage | FR-OPS-09; FR-DST-02 | ADR: MinIO, SeaweedFS or Garage (A.17 item 4); archive format and key | Archive written before deletion and restorable; S3 delivery test |
+| S7 | Kafka | NFR-SCAL-02; FR-DST-01 | ADR: Kafka or Redpanda (A.17 item 3); outbox; how leases and fencing map onto the log; FR-DEL-15 order kept by partition key | Reliability suite passes on both queues; Kafka delivery test |
+| S8 | Service split | NFR-SCAL-03; NFR-SEC-07; NFR-SEC-08 | Service boundaries from table ownership; internal CA; egress proxy; Compose first | Failure-isolation test; direct worker egress fails; mTLS refusal test |
+| S9 | Kubernetes | NFR-SCAL-04; NFR-SEC-10 network policies; NFR-MAIN-04 | ADR: kind or k3d; Terraform layout; KEDA trigger | Cluster rebuilt by one command; KEDA scales under k6 load; deny-by-default policy test |
+| S10 | V2 release | NFR-PERF-07; every gate | Benchmark conditions identical to `docs/benchmarks.md` | V1-versus-V2 report published; V2 tagged |
+
+**Alongside any sprint after S0:** contributions to open-source webhook projects (A.7.8). This is not a requirement and has no gate.
+
+**Risks.** S7 to S9 run Kafka, several services and a cluster on the 16 GB reference machine (A.16.2): measure memory at the start of S7 and cut replicas before scope. Every tool must stay free (C-01).
 
 ### C.12 Design review log
 

@@ -16,7 +16,7 @@ dependencies = [
     "prometheus-client>=0.21",  # FR-OPS-04
     "redis>=5.2",  # Valkey rate limits (FR-OPS-05); Valkey speaks the Redis protocol
     "webauthn>=2.5",  # passkeys (FR-AUTH-02), only in security/webauthn.py
-    "jsonschema>=4.23",  # event type schemas (FR-APP-03), only in services/json_schema.py
+    "jsonschema>=4.26.0",  # event type schemas (FR-APP-03), only in services/json_schema.py
 ]
 
 [project.optional-dependencies]

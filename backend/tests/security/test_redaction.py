@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from webhooks.security.redaction import MASK, MAX_BYTES, redact
+from webhooks.security.redaction import MASK, MAX_BYTES, redact, redact_headers
 
 
 @pytest.mark.parametrize(
@@ -50,3 +50,29 @@ def test_bad_utf8_and_a_cut_multibyte_character_are_safe() -> None:
     excerpt = redact(b"\xff\xfe ok " + "é".encode() * 3000)
     assert len(excerpt.encode()) <= MAX_BYTES
     excerpt.encode()  # valid UTF-8 for the text column
+
+
+def test_redact_headers_keeps_only_allowlist_and_redacts_secrets() -> None:
+    raw = [
+        ("Set-Cookie", "session=secret-cookie"),
+        ("Authorization", "Bearer abc"),
+        ("X-Request-Id", "req_1 token=s3cr3t"),
+        ("Content-Type", "application/json"),
+        ("Retry-After", "60"),
+        ("Retry-After", "120"),
+    ]
+    stored = redact_headers(raw)
+    assert stored is not None
+    parsed = json.loads(stored)
+    assert set(parsed) == {"x-request-id", "content-type", "retry-after"}
+    assert "s3cr3t" not in parsed["x-request-id"]
+    assert MASK in parsed["x-request-id"]
+    assert parsed["retry-after"] == "60, 120"
+    assert redact_headers([("Set-Cookie", "sid=1"), ("X-Custom", "x")]) is None
+
+
+def test_redact_headers_caps_at_4_kb() -> None:
+    stored = redact_headers([("X-Request-Id", "é" * 3000), ("Content-Type", "text/plain")])
+    assert stored is not None
+    assert len(stored.encode()) <= MAX_BYTES
+    assert json.loads(stored)["content-type"] == "text/plain"

@@ -6,6 +6,7 @@ assembled. Lists page by keyset on (time, id), newest first.
 """
 
 import builtins
+import json
 from datetime import datetime
 from typing import Any
 
@@ -59,7 +60,8 @@ _DELIVERIES = text(
 # (fixed literals only, no `+`: the two differ only in their WHERE line; keep them in step)
 _MESSAGE_ATTEMPTS = text(
     "SELECT a.id, a.job_id, a.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
-    " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt"
+    " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt,"
+    " a.response_headers_safe"
     " FROM delivery_attempts a"
     " JOIN delivery_jobs j ON j.tenant_id = a.tenant_id AND j.id = a.job_id"
     " WHERE j.message_id = :key"
@@ -72,7 +74,8 @@ _MESSAGE_ATTEMPTS = text(
 )
 _ENDPOINT_ATTEMPTS = text(
     "SELECT a.id, a.job_id, a.endpoint_id, j.message_id, a.attempt_number, a.started_at,"
-    " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt"
+    " a.finished_at, a.status_code, a.latency_ms, a.error_class, a.response_excerpt,"
+    " a.response_headers_safe"
     " FROM delivery_attempts a"
     " JOIN delivery_jobs j ON j.tenant_id = a.tenant_id AND j.id = a.job_id"
     " WHERE a.endpoint_id = :key"
@@ -164,4 +167,16 @@ class SqlLogRepository:
                 **_position(after),
             },
         )
-        return [Attempt(**r._mapping) for r in result]
+        return [
+            Attempt(
+                **{
+                    **r._mapping,
+                    "response_headers_safe": (
+                        json.loads(r.response_headers_safe)
+                        if r.response_headers_safe is not None
+                        else None
+                    ),
+                }
+            )
+            for r in result
+        ]

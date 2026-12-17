@@ -67,6 +67,7 @@ class Attempt:
     latency_ms: int | None
     error_class: str | None
     response_excerpt: str | None
+    response_headers_safe: dict[str, str] | None = None
 
 
 REPLAY_STATUSES = ("dead", "cancelled")  # what a bulk replay may resend (FR-LOG-04)

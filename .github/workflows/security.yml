@@ -49,7 +49,9 @@ jobs:
       - name: Bandit
         run: bandit -q -r backend/src backend/migrations --severity-level high
       - name: pip-audit
-        run: pip-audit backend
+        run: |
+          pip-audit backend
+          pip-audit -r backend/requirements.lock
 
   trivy:  # OS and language packages in each image that ships
     runs-on: ubuntu-latest
@@ -77,3 +79,81 @@ jobs:
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1
           git /repo --no-banner --redact
+
+  zap:  # NFR-SEC-12: OWASP ZAP dynamic API scan against openapi.json; fails on high findings
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: webhooks
+          POSTGRES_USER: webhook_owner
+          POSTGRES_PASSWORD: zap-owner-pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U webhook_owner -d webhooks"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install backend and prepare database
+        working-directory: backend
+        env:
+          PGHOST: 127.0.0.1
+          PGPASSWORD: zap-owner-pw
+          POSTGRES_USER: webhook_owner
+          POSTGRES_DB: webhooks
+          WEBHOOK_APP_PASSWORD: zap-app-pw
+          WEBHOOK_WORKER_PASSWORD: zap-worker-pw
+          WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:zap-owner-pw@127.0.0.1:5432/webhooks
+        run: |
+          pip install --require-hashes --no-deps -r requirements.lock
+          pip install --no-deps .
+          sh ../infra/postgres/init-roles.sh
+          alembic upgrade head
+      - name: Start API and run OWASP ZAP API scan
+        env:
+          WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app:zap-app-pw@127.0.0.1:5432/webhooks
+          WEBHOOK_VALKEY_URL: redis://127.0.0.1:6379/0
+          WEBHOOK_CURSOR_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          WEBHOOK_DEV_MODE: "false"
+          WEBHOOK_KEY_PROVIDER: local
+          WEBHOOK_PUBLIC_URL: http://127.0.0.1:8000
+        run: |
+          python -c "import os, base64; open('/tmp/zap_master.key', 'w').write(base64.b64encode(os.urandom(32)).decode())"
+          export WEBHOOK_MASTER_KEY_FILE=/tmp/zap_master.key
+          uvicorn webhooks.api.main:app --app-dir backend/src --host 0.0.0.0 --port 8000 --no-server-header &
+          API_PID=$!
+          trap "kill $API_PID || true" EXIT
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/readyz >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/readyz
+          mkdir -p zap-out
+          chmod 777 zap-out
+          cp backend/openapi.json zap-out/openapi.json
+          set +e
+          docker run --rm --network host -v "$PWD/zap-out:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py \
+            -t openapi.json -f openapi -O http://127.0.0.1:8000 \
+            -J zap-report.json -r zap-report.html
+          ZAP_EXIT=$?
+          set -e
+          test "$ZAP_EXIT" -eq 0 -o "$ZAP_EXIT" -eq 2
+          python -c "import json, sys; r=json.load(open('zap-out/zap-report.json')); highs=[a for s in r.get('site',[]) for a in s.get('alerts',[]) if int(a.get('riskcode',0))>=3]; print('High alerts:', len(highs)); sys.exit(1 if highs else 0)"
+      - name: Upload ZAP report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zap-api-scan-report
+          path: zap-out/zap-report.*
+          if-no-files-found: ignore
+          retention-days: 14

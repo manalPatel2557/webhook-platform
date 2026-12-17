@@ -81,6 +81,7 @@ class AttemptOut(BaseModel):
     latency_ms: int | None
     error_class: str | None
     response_excerpt: str | None  # null unless the tenant turned capture on (FR-LOG-02)
+    response_headers_safe: dict[str, str] | None = None  # allowlisted headers (FR-LOG-07)
 
 
 class AttemptPage(BaseModel):

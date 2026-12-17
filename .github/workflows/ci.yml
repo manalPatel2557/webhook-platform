@@ -92,8 +92,19 @@ jobs:
           WEBHOOK_APP_PASSWORD: ci-app
           WEBHOOK_WORKER_PASSWORD: ci-worker
       # the whole suite, so the coverage gate sees unit and integration tests together
+      - name: Start Toxiproxy (NFR-REL-01, NFR-REL-02)
+        run: >-
+          docker run -d --name toxiproxy --add-host=host.docker.internal:host-gateway
+          -p 8474:8474 -p 19000:19000 ghcr.io/shopify/toxiproxy:2.12.0 -host 0.0.0.0
       - name: All tests with coverage gate (NFR-MAIN-01)
+        env:
+          TOXIPROXY_URL: http://127.0.0.1:8474
+          TOXIPROXY_UPSTREAM_HOST: host.docker.internal
+          TOXIPROXY_PROXY_HOST: 127.0.0.1
         run: pytest --cov --cov-report=term-missing --cov-report=xml --junitxml=junit.xml
+      - name: Stop Toxiproxy
+        if: always()
+        run: docker rm -f toxiproxy || true
       - name: Keep the test and coverage reports
         if: always()  # most useful when a test failed
         uses: actions/upload-artifact@v7

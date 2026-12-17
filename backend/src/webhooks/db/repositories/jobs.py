@@ -331,7 +331,7 @@ class SqlJobRepository:
             text(
                 "UPDATE delivery_attempts SET finished_at = now(), status_code = :status_code,"
                 " latency_ms = :latency_ms, error_class = :error_class,"
-                " response_excerpt = :excerpt"
+                " response_excerpt = :excerpt, response_headers_safe = :response_headers"
                 " WHERE job_id = :job AND fencing_token = :token AND finished_at IS NULL"
                 " AND started_at = :started_at"  # prunes to one partition (DB-08)
             ),
@@ -343,6 +343,7 @@ class SqlJobRepository:
                 "latency_ms": outcome.latency_ms,
                 "error_class": outcome.error.value if outcome.error else None,
                 "excerpt": outcome.excerpt,
+                "response_headers": outcome.response_headers,
             },
         )
         return result.rowcount

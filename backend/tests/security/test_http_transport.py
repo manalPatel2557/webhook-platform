@@ -152,6 +152,26 @@ async def test_429_keeps_every_retry_after_and_the_date(serve: Serve, tls: Tls) 
     assert outcome.excerpt is None  # the body is not read
 
 
+async def test_response_headers_keep_allowlist_and_drop_set_cookie(serve: Serve, tls: Tls) -> None:
+    import json
+
+    server = await serve(
+        b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=secret\r\nX-Request-Id: req_42\r\n"
+        b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    outcome = await _transport(tls).post(
+        f"https://{HOST}:{server.port}/", "127.0.0.1", {}, b"{}", capture=False
+    )
+    assert outcome.response_headers is not None
+    parsed = json.loads(outcome.response_headers)
+    assert parsed == {
+        "content-length": "2",
+        "content-type": "application/json",
+        "x-request-id": "req_42",
+    }
+    assert "set-cookie" not in parsed
+
+
 async def test_a_certificate_for_another_name_is_a_tls_failure(serve: Serve, tls: Tls) -> None:
     server = await serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
     outcome = await _transport(tls).post(

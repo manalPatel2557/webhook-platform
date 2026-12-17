@@ -92,7 +92,10 @@ async def _set_endpoint_quota(tenant_id: str, app_id: str, quota: int) -> int:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m webhooks.cli.admin")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("maintain-partitions", help="create and drop delivery_attempts partitions")
+    part = commands.add_parser(
+        "maintain-partitions", help="create and drop delivery_attempts partitions"
+    )
+    part.add_argument("--interval", type=int, default=0, help="repeat every N seconds (0 = once)")
     commands.add_parser("check-secrets", help="restore test: open every secret with the master key")
     commands.add_parser("verify-audit", help="verify every tenant's audit hash chain")
     quota = commands.add_parser("set-endpoint-quota", help="endpoints allowed per application")
@@ -108,7 +111,16 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(asyncio.run(_verify_audit()))
     if args.command == "set-endpoint-quota":
         sys.exit(asyncio.run(_set_endpoint_quota(args.tenant_id, args.app_id, args.quota)))
-    asyncio.run(_maintain_partitions())
+    if args.interval > 0:
+        asyncio.run(_maintain_loop(args.interval))
+    else:
+        asyncio.run(_maintain_partitions())
+
+
+async def _maintain_loop(interval: int) -> None:
+    while True:
+        await _maintain_partitions()
+        await asyncio.sleep(interval)
 
 
 if __name__ == "__main__":

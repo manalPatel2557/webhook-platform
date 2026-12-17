@@ -6,7 +6,7 @@ Manal Patel · compiled 10 December 2026
 | --- | --- | --- |
 | Planning | Planning record (5–9 December 2026) | Complete; kept as written, with what later phases changed listed in A.20 |
 | Requirements analysis | RB-1.6: 82 functional, 38 non-functional, 14 data rules | Frozen; CR-01 to CR-04 (B.16.1), CR-05 to CR-18 (B.16.2) and CR-19, the V2 scope (B.16.3), accepted and applied |
-| Design | DS-1.5 | Complete for V1; V2 is designed sprint by sprint (C.11.5) |
+| Design | DS-1.6 | Complete for V1 and V2 Sprint 1 (C.11.5); later V2 sprints designed sprint by sprint |
 
 **How to read this file.** The three parts keep their own section numbers, prefixed A, B and C in the headings. Inside a part, "section 7" or "5.6" means that part's own section; references to another part name it ("Part B section 10"). Requirement IDs (FR-, NFR-, DR-, UC-) come from Part B, and design decisions (DB-, T, ADR) from Part C. Where planning and a later part disagree, the later part wins. Diagrams are Mermaid and render on GitHub and most Markdown viewers.
 
@@ -1660,6 +1660,7 @@ Every one of the 108 requirements maps to a module in the repository structure a
 | FR-DEL-05, 10, 14 | UC-06 | `worker/dispatcher.py`, `worker/lease_renewer.py`, `db/repositories/jobs.py` | `tests/reliability/test_no_loss.py` |
 | FR-DEL-06, 07, 08 | UC-06 | `domain/fairness.py`, `domain/circuit_breaker.py`, `worker/dispatcher.py` | `tests/reliability/test_noisy_neighbour.py` |
 | FR-LOG-01 to 06 | UC-10, UC-11 | `services/logs.py`, `services/replay.py`, `api/routes/v1/messages.py`, `attempts.py`, `replay.py` | `tests/integration/test_logs_replay.py` |
+| FR-LOG-07 | UC-10 | `security/redaction.py`, `security/http_transport.py`, `db/repositories/jobs.py`, `db/repositories/logs.py` | `tests/security/test_redaction.py`, `tests/security/test_http_transport.py`, `tests/integration/api/test_logs.py` |
 | FR-POR-01, 02, 03 | UC-04 | `services/portal.py`, `api/routes/v1/portal.py`, `security/portal_tokens.py` | `tests/security/test_portal_scope.py` |
 | FR-OPS-01, 02 | UC-12 | `services/audit.py` | `tests/unit/security/test_audit_chain.py` |
 | FR-OPS-03, 04, 06 | UC-12 | `api/routes/v1/health.py`, `observability/metrics.py`, `core/config.py` | `tests/integration/test_ops.py` |
@@ -1687,6 +1688,9 @@ Every one of the 108 requirements maps to a module in the repository structure a
 | NFR-PORT-01 | `docker-compose.yml` | Fresh-clone check before release |
 | NFR-COMP-01 | `security/signing.py` | `tests/contract/` with official Python, JavaScript and Go libraries (`v1`) and `tools/contract/` spec-based verifiers (`v2a`) |
 | NFR-COST-01 | — | Review |
+| NFR-SEC-10 (images) | `backend/Dockerfile`, `dashboard/Dockerfile`, `docker-compose.yml` | Image scan, start-up check (`read_only`, `cap_drop: [ALL]`, non-root) |
+| NFR-SEC-11 | `.github/workflows/release.yml`, pinned digests and lockfiles | Syft SBOM and cosign verify in release workflow |
+| NFR-SEC-12 | `.github/workflows/security.yml` | OWASP ZAP API scan against `backend/openapi.json` |
 
 #### B.14.3 Data rules
 
@@ -2556,7 +2560,8 @@ CREATE TABLE delivery_attempts (
   latency_ms        integer,
   error_class       text,                       -- dns, connect, tls, timeout, redirect, http,
                                                 -- ssrf_blocked, lease_expired
-  response_excerpt  text CHECK (octet_length(response_excerpt) <= 4096),
+  response_excerpt       text CHECK (octet_length(response_excerpt) <= 4096),
+  response_headers_safe  text CHECK (octet_length(response_headers_safe) <= 4096),
   PRIMARY KEY (tenant_id, id, started_at),       -- keys of a partitioned table must include started_at
   FOREIGN KEY (tenant_id, job_id) REFERENCES delivery_jobs (tenant_id, id)
 ) PARTITION BY RANGE (started_at);               -- one partition per UTC day (DB-08, DB-19)
@@ -2918,7 +2923,8 @@ RETURNING id;
 -- 3. This worker's attempt
 UPDATE delivery_attempts
 SET finished_at = now(), status_code = :status_code, latency_ms = :latency_ms,
-    error_class = :error_class, response_excerpt = :response_excerpt
+    error_class = :error_class, response_excerpt = :response_excerpt,
+    response_headers_safe = :response_headers_safe
 WHERE tenant_id = :tenant_id AND job_id = :job_id
   AND fencing_token = :token AND finished_at IS NULL
   AND started_at = :started_at   -- from ATTEMPT START; prunes to one partition (DB-08)
@@ -3854,7 +3860,8 @@ Deleting the **tenant** (route 34) follows DB-17: from the request on, the tenan
 // Attempt (routes 30–31); response_excerpt is null unless the tenant turned capture on
 { "id": "att_01JF...", "job_id": "job_01JF...", "endpoint_id": "ep_01JF...", "message_id": "msg_01JF...",
   "attempt_number": 1, "started_at": "2026-12-10T13:05:09.410Z", "finished_at": "2026-12-10T13:05:09.902Z",
-  "status_code": 429, "latency_ms": 492, "error_class": "http", "response_excerpt": null }
+  "status_code": 429, "latency_ms": 492, "error_class": "http", "response_excerpt": null,
+  "response_headers_safe": { "retry-after": "60" } }
 ```
 
 `throttled_until` exposes `gate_not_before` so a tenant can see why an endpoint is quiet. The secret never appears in an endpoint representation; only route 26 returns it.
@@ -3970,6 +3977,10 @@ flowchart LR
 | T30 | E | Containers | A process compromise spreading | Non-root containers, read-only filesystem, no Docker socket mounted | Image check in CI |
 | T31 | S, I | Portal (V1.1) | A portal link reused or leaked through Referer | Single use, 10 minutes, stored hashed; redirect drops the token; `Referrer-Policy: no-referrer` (FR-POR-01) | Portal suite |
 | T32 | T | Portal (V1.1) | Cross-site requests from a customer's browser | SameSite=Strict cookie plus CSRF token on writes (FR-POR-03) | CSRF tests |
+| T33 | I | F6 | Sensitive receiver response headers (`set-cookie`, tokens) stored on attempts | Allowlist (`content-type`, `content-length`, `retry-after`, `x-request-id`), 4 KB cap, DR-05 redaction (FR-LOG-07) | Redaction and attempt tests |
+| T34 | E | Containers | Shell or extra binaries exploited inside a compromised runtime container | Distroless non-root runtime, read-only rootfs, all capabilities dropped (NFR-SEC-10) | Image and compose checks |
+| T35 | T | Build | Tampered or unverified release images and unpinned base layers | Pinned base digests and lockfiles, Syft SBOM, cosign signature verification (NFR-SEC-11) | Release workflow |
+| T36 | E, I | API | Regression exposing injection, auth bypass or error leaks at runtime | OWASP ZAP dynamic API scan against `openapi.json` (NFR-SEC-12) | CI security job |
 
 #### C.9.3 Coverage by STRIDE category
 

@@ -15,7 +15,7 @@ import httpx
 
 from webhooks.domain.delivery import Outcome
 from webhooks.domain.retry_classes import ErrorClass
-from webhooks.security.redaction import MAX_BYTES, redact
+from webhooks.security.redaction import MAX_BYTES, redact, redact_headers
 
 TIMEOUT = 15.0  # seconds, the whole request (FR-DEL-02)
 
@@ -60,6 +60,7 @@ class PinnedTransport:
                         status = response.status_code
                         retry_after = tuple(response.headers.get_list("retry-after"))
                         date = response.headers.get("date")
+                        response_headers = redact_headers(response.headers.multi_items())
                         excerpt = await _excerpt(response) if capture else None
             except (httpx.HTTPError, TimeoutError, OSError) as error:
                 return Outcome(_ms(began), _failure(error))
@@ -69,7 +70,9 @@ class PinnedTransport:
             error_class = ErrorClass.REDIRECT
         else:
             error_class = ErrorClass.HTTP
-        return Outcome(_ms(began), error_class, status, retry_after, date, excerpt)
+        return Outcome(
+            _ms(began), error_class, status, retry_after, date, excerpt, response_headers
+        )
 
 
 async def _excerpt(response: httpx.Response) -> str | None:

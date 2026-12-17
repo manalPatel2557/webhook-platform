@@ -24,9 +24,10 @@ _FINISH = (
 )
 _ATTEMPT = (
     "INSERT INTO delivery_attempts (tenant_id, id, job_id, endpoint_id, attempt_number,"
-    " fencing_token, worker_id, started_at, finished_at, status_code, latency_ms, error_class)"
+    " fencing_token, worker_id, started_at, finished_at, status_code, latency_ms, error_class,"
+    " response_headers_safe)"
     " SELECT tenant_id, $2, id, endpoint_id, $3, 1, 'w1', now() - $4 * interval '1 s', now(),"
-    " $5, 40, $6"
+    " $5, 40, $6, $7"
     " FROM delivery_jobs WHERE message_id = $1"
 )
 
@@ -154,8 +155,17 @@ def test_attempts_of_a_message_and_of_an_endpoint(
     client: TestClient, owner: Headers, four: dict[str, str]
 ) -> None:
     failed, ok = new_id("att"), new_id("att")
-    _sql(_ATTEMPT, four["failed"], failed, 1, 30, 503, "http")
-    _sql(_ATTEMPT, four["succeeded"], ok, 1, 20, 200, None)
+    _sql(
+        _ATTEMPT,
+        four["failed"],
+        failed,
+        1,
+        30,
+        503,
+        "http",
+        '{"retry-after":"60","x-request-id":"req_1"}',
+    )
+    _sql(_ATTEMPT, four["succeeded"], ok, 1, 20, 200, None, None)
 
     response = client.get(f"/v1/apps/shop/messages/{four['failed']}/attempts", headers=owner)
     assert response.status_code == 200, response.text
@@ -171,6 +181,7 @@ def test_attempts_of_a_message_and_of_an_endpoint(
         40,
     )
     assert attempt["response_excerpt"] is None
+    assert attempt["response_headers_safe"] == {"retry-after": "60", "x-request-id": "req_1"}
 
     path = f"/v1/apps/shop/endpoints/{four['endpoint']}/attempts"
     assert [a["id"] for a in client.get(path, headers=owner).json()["data"]] == [ok, failed]

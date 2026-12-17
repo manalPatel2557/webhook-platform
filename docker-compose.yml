@@ -37,6 +37,7 @@ services:
     environment:
       WEBHOOK_OWNER_DATABASE_URL: &owner_url postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
     read_only: true
+    cap_drop: [ALL]
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,6 +62,7 @@ services:
       - master_key
       - openbao_token
     read_only: true
+    cap_drop: [ALL]
     tmpfs: [/tmp/metrics]
     restart: unless-stopped
     depends_on:
@@ -73,7 +75,9 @@ services:
     image: valkey/valkey:8-alpine
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
               "--maxmemory-policy", "allkeys-lru"]
+    user: "999:1000"  # the image's valkey user: its entrypoint cannot switch users without SETUID
     read_only: true
+    cap_drop: [ALL]
     restart: unless-stopped
 
   mailpit:  # development SMTP server for failure notices (FR-END-06); web UI on 127.0.0.1:8025
@@ -87,6 +91,7 @@ services:
     environment:
       API_URL: http://api:8000
     read_only: true
+    cap_drop: [ALL]
     tmpfs: [/tmp]
     restart: unless-stopped
     depends_on: [api]
@@ -127,6 +132,7 @@ services:
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     read_only: true
+    cap_drop: [ALL]
     tmpfs: ["/data:uid=1000,gid=1000", "/config:uid=1000,gid=1000"]
     restart: unless-stopped
     depends_on: [api, dashboard]
@@ -139,6 +145,7 @@ services:
     # switch to a named tunnel with TUNNEL_TOKEN when the demo needs a stable address.
     command: ["tunnel", "--no-autoupdate", "--url", "http://caddy:8080"]
     read_only: true
+    cap_drop: [ALL]
     restart: unless-stopped
     depends_on: [caddy]
 
@@ -161,6 +168,7 @@ services:
       - master_key
       - openbao_token
     read_only: true
+    cap_drop: [ALL]
     restart: unless-stopped
     stop_grace_period: 30s  # NFR-REL-04: sends in flight get 25 s after SIGTERM
     healthcheck:  # /readyz on port 8001: PostgreSQL and the key provider (FR-OPS-03)
@@ -174,11 +182,12 @@ services:
 
   partitions:  # DB-19: creates and drops delivery_attempts partitions every hour
     build: ./backend
-    command: ["sh", "-c", "while true; do python -m webhooks.cli.admin maintain-partitions; sleep 3600; done"]
+    command: ["python", "-m", "webhooks.cli.admin", "maintain-partitions", "--interval", "3600"]
     environment:
       WEBHOOK_OWNER_DATABASE_URL: *owner_url
       WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
     read_only: true
+    cap_drop: [ALL]
     restart: unless-stopped
     depends_on:
       migrate:

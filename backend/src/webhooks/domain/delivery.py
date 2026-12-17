@@ -68,6 +68,7 @@ class Outcome:
     retry_after: tuple[str, ...] = ()  # every Retry-After header value, as received
     response_date: str | None = None  # the response's Date header
     excerpt: str | None = None  # only when the tenant turned capture on (FR-LOG-02)
+    response_headers: str | None = None  # allowlisted headers, redacted JSON (FR-LOG-07)
 
 
 @dataclass(frozen=True)

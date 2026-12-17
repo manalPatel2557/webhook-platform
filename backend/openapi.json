@@ -4626,6 +4626,20 @@
               }
             ],
             "title": "Response Excerpt"
+          },
+          "response_headers_safe": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Headers Safe"
           }
         },
         "type": "object",

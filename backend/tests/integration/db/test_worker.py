@@ -56,6 +56,7 @@ async def test_delivers_a_signed_webhook(
     [attempt] = await _attempts(owner, job)
     endpoint = await owner.fetchval("SELECT endpoint_id FROM delivery_jobs WHERE id = $1", job)
     assert attempt["endpoint_id"] == endpoint
+    assert attempt["response_headers_safe"] == '{"content-length":"0"}'
 
 
 async def test_no_transaction_is_open_while_the_receiver_is_slow(

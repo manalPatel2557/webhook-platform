@@ -238,6 +238,40 @@ async def test_an_expired_lease_is_taken_over(
 
 
 @pytest.mark.parametrize(
+    "outcome",
+    [_http(500), _http(410), _http(429, "30"), OK],
+    ids=["retry", "gone", "gate", "success"],
+)
+async def test_a_stale_lease_changes_nothing_whatever_its_outcome(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop, outcome: Outcome
+) -> None:
+    # FR-DEL-05: every write after a claim is fenced, including the endpoint side effects
+    # (breaker count, 429 gate, 410 disable) that a late result would otherwise cause
+    endpoint = await _endpoint(owner, shop, 1)
+    slow, fast = _worker(uow, "slow"), _worker(uow, "fast")
+    [old] = await slow.claim(shop.tenant)
+    old_start = await slow.start(old)
+    assert old_start is not None
+    await owner.execute(
+        "UPDATE delivery_jobs SET lease_until = now() - interval '1 s' WHERE id = $1", old.job_id
+    )
+    [new] = await fast.claim(shop.tenant)
+    assert await slow.start(old) is None
+    assert not await slow.defer(old)
+    endpoint_sql = "SELECT * FROM endpoints WHERE id = $1"  # every column, updated_at included
+    endpoint_before = dict(await owner.fetchrow(endpoint_sql, endpoint))
+    job_before = dict(await _job(owner, old.job_id))
+    attempts_before = [dict(a) for a in await _attempts(owner, old.job_id)]
+
+    assert not await slow.record(old, old_start, outcome)
+
+    assert dict(await owner.fetchrow(endpoint_sql, endpoint)) == endpoint_before
+    assert dict(await _job(owner, old.job_id)) == job_before
+    assert [dict(a) for a in await _attempts(owner, old.job_id)] == attempts_before
+    assert (job_before["status"], job_before["fencing_token"]) == ("in_flight", new.token)
+
+
+@pytest.mark.parametrize(
     ("attempts", "enabled", "status", "reason"),
     [(10, True, "dead", None), (3, False, "cancelled", "endpoint_disabled")],
 )

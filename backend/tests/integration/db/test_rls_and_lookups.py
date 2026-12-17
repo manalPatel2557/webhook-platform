@@ -1,6 +1,7 @@
 """Migration 0002 on real PostgreSQL: tenant isolation and lookup functions (C.5.9, DB-04,
 DB-09, DB-10, DB-14, DR-01, NFR-SEC-03)."""
 
+import asyncio
 import hashlib
 from datetime import timedelta
 
@@ -10,7 +11,7 @@ from asyncpg.exceptions import InsufficientPrivilegeError
 
 from webhooks.core.ids import new_id
 
-from ..conftest import Seed, tenant
+from ..conftest import Seed, _connect, tenant
 
 _TENANT_TABLES = [
     "invitations",  # V1.1 (migration 0008)
@@ -32,6 +33,9 @@ _TENANT_TABLES = [
     "delivery_attempts",
     "audit_events",
 ]
+
+# how PostgreSQL prints the policy expression of migrations 0002 and 0008
+_TENANT_CHECK = "(tenant_id = NULLIF(current_setting('app.tenant_id'::text, true), ''::text))"
 
 
 async def _add_job(owner: asyncpg.Connection, tenant_id: str, message: str, endpoint: str) -> str:
@@ -71,6 +75,29 @@ async def test_any_table_with_tenant_id_has_forced_rls_and_a_policy(
         "   WHERE p.schemaname = 'public' AND p.tablename = c.relname))"
     )
     assert [r["relname"] for r in rows] == []
+
+
+async def test_every_tenant_policy_is_the_tenant_check_and_nothing_wider(
+    owner: asyncpg.Connection,
+) -> None:
+    # Policies are permissive and OR together, so one extra policy would widen every table it
+    # sits on. Each tenant table has exactly the tenant_isolation policy for all commands,
+    # checking the same tenant on read and write; memberships adds only the DB-10 read.
+    rows = await owner.fetch(
+        "SELECT tablename, policyname, cmd, permissive, qual, with_check FROM pg_policies"
+        " WHERE schemaname = 'public'"
+    )
+    found = sorted((r["tablename"], r["policyname"], r["cmd"]) for r in rows)
+    expected = sorted(
+        [(t, "tenant_isolation", "ALL") for t in _TENANT_TABLES]
+        + [("memberships", "own_memberships", "SELECT")]
+    )
+    assert found == expected
+    for r in rows:
+        assert r["permissive"] == "PERMISSIVE"
+        if r["policyname"] == "tenant_isolation":
+            # exactly the migration's expression: an added "OR ..." would widen it
+            assert r["qual"] == r["with_check"] == _TENANT_CHECK
 
 
 async def test_app_roles_cannot_reach_attempt_partitions_directly(
@@ -251,6 +278,65 @@ async def _add_session(owner: asyncpg.Connection, user: str, expires: timedelta)
         expires,
     )
     return token_hash
+
+
+# ------------------------------------------------------------------ refresh tokens (FR-AUTH-03)
+
+
+async def _add_refresh(
+    owner: asyncpg.Connection, user: str, family: str, expires: timedelta
+) -> bytes:
+    token_hash = hashlib.sha256(new_id("rt").encode()).digest()
+    await owner.execute(
+        "INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)"
+        " VALUES ($1, $2, $3, now() + $4)",
+        user,
+        family,
+        token_hash,
+        expires,
+    )
+    return token_hash
+
+
+async def test_expired_refresh_token_is_refused_without_revoking_its_family(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    family = new_id("fam")
+    expired = await _add_refresh(owner, seed.user, family, timedelta(seconds=-1))
+    live = await _add_refresh(owner, seed.user, family, timedelta(days=1))
+    assert await app.fetch("SELECT * FROM lookup.use_refresh_token($1)", expired) == []
+    # an expired token is not reuse: the rest of the family keeps working
+    assert (
+        await owner.fetchval("SELECT revoked_at FROM refresh_tokens WHERE token_hash = $1", live)
+        is None
+    )
+    rows = await app.fetch("SELECT * FROM lookup.use_refresh_token($1)", live)
+    assert [(r["family_id"], r["outcome"]) for r in rows] == [(family, "ok")]
+
+
+async def test_two_refreshes_racing_on_one_token_give_one_ok_and_revoke_the_family(
+    owner: asyncpg.Connection, app: asyncpg.Connection, seed: Seed
+) -> None:
+    family = new_id("fam")
+    token = await _add_refresh(owner, seed.user, family, timedelta(days=1))
+    sibling = await _add_refresh(owner, seed.user, family, timedelta(days=1))
+    other = await _connect("APP")
+    try:
+        async with app.transaction():  # the first caller holds the row lock (FOR UPDATE)
+            first = await app.fetch("SELECT outcome FROM lookup.use_refresh_token($1)", token)
+            second = asyncio.create_task(
+                other.fetch("SELECT outcome FROM lookup.use_refresh_token($1)", token)
+            )
+            await asyncio.sleep(0.2)
+            assert not second.done()  # blocked behind the lock, not reading a stale row
+        assert [r["outcome"] for r in first] == ["ok"]
+        assert [r["outcome"] for r in await second] == ["reused"]
+    finally:
+        await other.close()
+    # reuse revokes the whole family, including a token nobody presented
+    assert await owner.fetchval(
+        "SELECT revoked_at IS NOT NULL FROM refresh_tokens WHERE token_hash = $1", sibling
+    )
 
 
 async def test_session_lookup_returns_only_the_given_token(

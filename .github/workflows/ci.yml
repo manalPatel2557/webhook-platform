@@ -2,7 +2,7 @@ name: CI
 
 # fast: everything that needs no database, so most mistakes fail in a minute or two.
 # integration: real PostgreSQL 16, the whole suite and the coverage gate; runs only after fast.
-# dashboard: TypeScript check and production build of the Next.js dashboard.
+# dashboard: TypeScript check, unit tests, npm audit and production build of the dashboard.
 # The same fast check runs locally before each push (.githooks/pre-push).
 on:
   push:
@@ -93,7 +93,17 @@ jobs:
           WEBHOOK_WORKER_PASSWORD: ci-worker
       # the whole suite, so the coverage gate sees unit and integration tests together
       - name: All tests with coverage gate (NFR-MAIN-01)
-        run: pytest --cov --cov-report=term-missing
+        run: pytest --cov --cov-report=term-missing --cov-report=xml --junitxml=junit.xml
+      - name: Keep the test and coverage reports
+        if: always()  # most useful when a test failed
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: |
+            backend/junit.xml
+            backend/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
   dashboard:
     runs-on: ubuntu-latest
@@ -105,10 +115,13 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v7
-      # shortcut: no package-lock.json yet, so versions float; commit one, then use `npm ci` and cache
-      - name: Install
-        run: npm install --no-audit --no-fund
+      - name: Install (exact versions from package-lock.json)
+        run: npm ci --no-audit --no-fund
       - name: Type check
         run: npm run typecheck
+      - name: Unit tests (node --test, no extra dependencies)
+        run: npm test
+      - name: npm audit (runtime dependencies, high and critical)
+        run: npm audit --omit=dev --audit-level=high
       - name: Build
         run: npm run build

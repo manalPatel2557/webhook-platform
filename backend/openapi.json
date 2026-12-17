@@ -4898,13 +4898,13 @@
                     "pattern": "^[^\\r\\n\\x00]{0,1024}$"
                   }
                 },
-                "type": "object"
+                "type": "object",
+                "maxProperties": 20
               },
               {
                 "type": "null"
               }
             ],
-            "maxLength": 20,
             "title": "Headers"
           }
         },
@@ -5161,13 +5161,13 @@
                     "pattern": "^[^\\r\\n\\x00]{0,1024}$"
                   }
                 },
-                "type": "object"
+                "type": "object",
+                "maxProperties": 20
               },
               {
                 "type": "null"
               }
             ],
-            "maxLength": 20,
             "title": "Headers"
           }
         },

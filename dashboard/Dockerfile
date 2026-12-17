@@ -1,9 +1,8 @@
 # Next.js dashboard and portal pages (V1.1). Multi-stage: only the standalone server ships.
 FROM node:22-slim AS build
 WORKDIR /app
-COPY package.json ./
-# shortcut: no lockfile yet; run `npm install` once and commit package-lock.json, then `npm ci`
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 

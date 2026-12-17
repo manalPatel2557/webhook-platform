@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: contract-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   signatures:
     runs-on: ubuntu-latest
@@ -22,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
       - name: Install
         run: pip install . standardwebhooks==1.4.2
       - name: Generate signed fixtures (random secrets, current time)

@@ -12,6 +12,17 @@ updates:
     ignore:  # stay on Python 3.12 (requires-python <3.13); only patch-level image updates
       - dependency-name: python
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: npm  # V1.1 dashboard
+    directory: /dashboard
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /dashboard
+    schedule:
+      interval: weekly
+    ignore:  # stay on Node 22 (the engines field and the CI container)
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

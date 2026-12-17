@@ -53,6 +53,7 @@ def test_custom_headers_are_sealed_and_shown_masked(
         {"X-A": "1", "x-a": "2"},
         {"X-Bad": "line\r\nbreak"},
         {"Bad Name": "x"},
+        {f"X-H{i}": "v" for i in range(21)},  # MAX_HEADERS is 20
     ],
 )
 def test_reserved_or_malformed_headers_are_refused(

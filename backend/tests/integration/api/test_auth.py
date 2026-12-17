@@ -99,9 +99,12 @@ def test_logout_revokes_the_session(client: TestClient) -> None:
     assert client.post("/v1/auth/logout", headers=_bearer(token)).status_code == 401
 
 
-def test_session_expires_after_one_hour(client: TestClient, clock: MovableClock) -> None:
+def test_access_token_expires_after_fifteen_minutes(
+    client: TestClient, clock: MovableClock
+) -> None:
+    # FR-AUTH-03 (V1.1) shortened the access token from one hour to 15 minutes
     token = _register(client, _email()).json()["session_token"]
-    clock.at += timedelta(minutes=59)
+    clock.at += timedelta(minutes=14)
     assert client.get("/v1/auth/me", headers=_bearer(token)).status_code == 200
     clock.at += timedelta(minutes=2)
     assert client.get("/v1/auth/me", headers=_bearer(token)).status_code == 401

@@ -52,10 +52,11 @@ def _headers(headers: dict[str, str] | None) -> dict[str, str] | None:
 HeaderName = Annotated[str, Field(pattern=f"^{HEADER_NAME.pattern}$")]
 HeaderValue = Annotated[str, Field(pattern=f"^{HEADER_VALUE.pattern}$")]
 # FR-END-08: stored sealed, shown masked; null (on PATCH) removes them all
+# max_length sits on the dict, not the union: outside it, pydantic applies it to null too (500)
 Headers = Annotated[
-    dict[HeaderName, HeaderValue] | None,
+    Annotated[dict[HeaderName, HeaderValue], Field(max_length=MAX_HEADERS)] | None,
     AfterValidator(_headers),
-    Field(default=None, max_length=MAX_HEADERS),
+    Field(default=None),
 ]
 
 

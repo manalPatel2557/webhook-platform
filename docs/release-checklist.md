@@ -21,9 +21,20 @@ Last run: 14 December 2026, on `main` after `99f7f46` plus the M7 block 7 change
 | T20, FR-ING-05 | Proxy body limit | `curl` a 300,000-byte POST, plain and chunked, to `http://127.0.0.1:8000/v1/apps/x/messages` with the stack up | **Pass.** Both 413 with `{"error":{"code":"payload_too_large",...}}` from caddy; a 270,000-byte body passes to the api |
 | NFR-OBS-01, 03 | Metrics | — | **Not a V1.0 gate** (V1.1 with FR-OPS-04, CR-05) |
 
+## V1.1 verification (Phase 2, not yet run)
+
+Before the V1.1 release, in this order (commands in `HANDOFF.local.md`): `ruff` fix and format,
+regenerate `backend/openapi.json`, `verify-block -Mode block -AllowInstall` (full suite with the
+coverage gate), `npm install` and commit `dashboard/package-lock.json`, `npm test`, `npm run
+typecheck`, `npm run build`, `verify-block -Mode release -AllowInstall`. Then rerun the gates
+above that V1.1 touched: NFR-SEC-04 (v2a keys, refresh and portal tokens), NFR-SEC-05 (ASVS
+gaps), NFR-OBS-01/03 (metrics now V1.1), T25 port scan (valkey, mailpit, dashboard, openbao).
+
 ## Gates enforced in CI
 
 NFR-SEC-01, 03, 06 (security suite), NFR-SEC-02 and NFR-MAIN-02 (lint and scanners), NFR-MAIN-01
 (coverage), NFR-REL-01, 02, 04, 05 (reliability suite), NFR-COMP-01 (signature contracts),
-NFR-OBS-02 (JSON logs). The same checks run locally with
+NFR-OBS-02 (JSON logs). Since V1.1: dashboard type check, unit tests (`npm test`), `npm audit`
+(runtime, high and critical) and build; Trivy scans the backend and dashboard images; the
+integration job uploads `junit.xml` and `coverage.xml`. The same checks run locally with
 `scripts/verify-block.ps1 -Mode release -AllowInstall`.

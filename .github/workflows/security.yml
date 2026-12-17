@@ -1,7 +1,8 @@
 name: Security
 
 # NFR-SEC-02 gate: no high or critical finding from Semgrep, Bandit, pip-audit, Trivy or
-# gitleaks on main. npm audit: V1.0 has no frontend, so there is nothing to audit.
+# gitleaks on main. The dashboard's npm audit runs in ci.yml (job dashboard); Trivy scans
+# both images that ship.
 on:
   push:
     branches: [main]
@@ -11,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:  # the weekly schedule has its own group, so it is never cancelled by a push
+  group: security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   semgrep:  # registry Python rules + the SQL string-formatting rule (C.5.9, T27)
@@ -46,16 +51,21 @@ jobs:
       - name: pip-audit
         run: pip-audit backend
 
-  trivy:  # OS and Python packages in the image that ships
+  trivy:  # OS and language packages in each image that ships
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, dashboard]
     steps:
       - uses: actions/checkout@v7
       - name: Build image
-        run: docker build -t webhooks:scan backend
+        run: docker build -t ${{ matrix.image }}:scan ${{ matrix.image }}
       - name: Trivy
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0
-          image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed webhooks:scan
+          image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
+          ${{ matrix.image }}:scan
 
   gitleaks:  # whole history; known test fixtures are listed in .gitleaksignore
     runs-on: ubuntu-latest

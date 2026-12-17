@@ -69,7 +69,10 @@ async def test_retention_keeps_recent_messages(
 ) -> None:
     await _endpoint(owner, shop, 1)
     await _age(owner, shop, 29)
-    await owner.execute("UPDATE delivery_jobs SET status = 'dead', finished_at = now()")
+    await owner.execute(  # this tenant only: other tests' jobs may be in flight
+        "UPDATE delivery_jobs SET status = 'dead', finished_at = now() WHERE tenant_id = $1",
+        shop.tenant,
+    )
     await MaintenanceService(uow, 30).run_once()
     assert await _count(owner, "messages", shop.tenant) == 1
 

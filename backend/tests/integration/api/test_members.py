@@ -1,10 +1,11 @@
 """Members, roles and invitations end to end (FR-AUTH-04, FR-SEC-03)."""
 
 import hashlib
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
-from .conftest import bearer, login, new_email, register, register_owner
+from .conftest import MovableClock, bearer, login, new_email, register, register_owner
 from .test_messages import _sql
 
 Headers = dict[str, str]
@@ -114,3 +115,46 @@ def test_an_invitation_works_once_and_only_for_its_email(client: TestClient) -> 
     assert client.get("/v1/members/invitations", headers=owner).json()["data"] == []
     [row] = _sql("SELECT token_hash FROM invitations WHERE id = $1", invited["id"])
     assert row["token_hash"] == hashlib.sha256(invited["token"].encode()).digest()  # hash only
+
+
+def test_an_invitation_is_refused_when_used_revoked_expired_or_already_a_member(
+    client: TestClient, clock: MovableClock
+) -> None:
+    owner, body = register_owner(client)
+
+    def invite(email: str) -> tuple[str, str]:
+        invited = client.post(
+            "/v1/members/invitations", json={"email": email, "role": "viewer"}, headers=owner
+        )
+        assert invited.status_code == 201, invited.text
+        return str(invited.json()["token"]), str(invited.json()["id"])
+
+    def accept(token: str, session: Headers) -> int:
+        return client.post(
+            "/v1/members/invitations/accept", json={"token": token}, headers=session
+        ).status_code
+
+    email = new_email()
+    register(client, email, "Other")
+    session = bearer(login(client, email)["session_token"])
+    token, _ = invite(email)
+    assert accept(token, session) == 200
+    assert accept(token, session) == 404  # used
+
+    revoked_email = new_email()
+    register(client, revoked_email, "Other")
+    revoked_session = bearer(login(client, revoked_email)["session_token"])
+    token, invitation_id = invite(revoked_email)
+    revoked = client.delete(f"/v1/members/invitations/{invitation_id}", headers=owner)
+    assert revoked.status_code == 204
+    assert accept(token, revoked_session) == 404
+
+    token, _ = invite(body["user"]["email"])  # the owner is already a member
+    assert accept(token, bearer(body["session_token"])) == 409
+
+    late_email = new_email()
+    register(client, late_email, "Other")
+    token, _ = invite(late_email)
+    clock.at += timedelta(days=8)  # INVITATION_LIFETIME is 7 days
+    late_session = bearer(login(client, late_email)["session_token"])
+    assert accept(token, late_session) == 404

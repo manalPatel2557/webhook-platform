@@ -1,16 +1,25 @@
 # CLAUDE.md — rules for working in this repository
 
-This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers). The full planning, requirements (RB-1.4) and design (DS-1.5) record is `docs/sdlc/SDLC-record.md`. Read the part you need before changing behaviour; the design is the source of truth.
+This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers, Next.js dashboard). The planning, requirements (**RB-1.6**) and design (**DS-1.5**) record, with every accepted change request (CR-01 to CR-19), is `docs/sdlc/SDLC-record.md`. The design is the source of truth; requirements change only through a change request (SDLC B.16).
 
-**Start with `docs/PROJECT-CONTEXT.md`:** what to build now (V1.0), what not to build yet, what is done, and how the author works.
+**Scope now:** V1.0, V1.1, Shoulds and Coulds are built and committed. Next is V2 sprint S0 (verify) in SDLC C.11.5. Don't build beyond the current sprint or block.
+
+## Starting a session (read selectively, never whole large files)
+
+1. This file, then `HANDOFF.local.md` if it exists: current state and the next action.
+2. Name the task, then read only the source files and doc sections it touches.
+3. Do **not** read at startup: `docs/PROJECT-CONTEXT.md`, `docs/sdlc/SDLC-record.md` (~80k tokens), `LEARNING.md`, the whole git log or the whole tree. Look things up when the task needs them:
+   - Requirement text: `grep -n "^| FR-XXX-NN |" docs/sdlc/SDLC-record.md`, then read that row.
+   - Design section: index with `grep -n "^#### C\." docs/sdlc/SDLC-record.md`, then read that line range. Acceptance criteria: B.12; tests: C.5.9 (database), C.6.4 (state machines); milestones C.11.4; V2 sprints C.11.5.
+   - Scope, settled decisions, what is done: `docs/PROJECT-CONTEXT.md`, by section (its top lists them).
+   - `LEARNING.md` is the author's study file: read it only for a study session, topic explanation, interview prep, or to add a block's entry (append to the section you need, located with `grep -n "^## "`).
 
 ## How we work
 
 - The author is learning the stack while building. Write code in **small blocks**, each with a short explanation of what it does and why, and the smallest amount of code that does the job.
 - **Every block comes with a test.** The tests in design sections C.5.9 and C.6.4 say what "correct" means.
-- Follow the milestone order in design C.11.4 (M1 → M7). Do not build ahead of the current milestone.
-- Commit after each reviewed block, with a message naming the requirement or design IDs (for example `FR-DEL-13`, `DB-05`).
-- Keep `LEARNING.md` up to date: files added, topics they use, questions still open.
+- Commit and push only when the user says so; one commit per reviewed block, naming the requirement or design IDs (for example `FR-DEL-13`, `DB-05`). Keep the repo SHA-1 (`git rev-parse --show-object-format`).
+- After a block: add its files, topics and open questions to `LEARNING.md`, and its state to `docs/PROJECT-CONTEXT.md` §4.
 
 ## Architecture rules (enforced in CI by import-linter, `backend/pyproject.toml`)
 
@@ -27,7 +36,8 @@ This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery pla
 - Only `JobQueue.claim` moves a job to `in_flight`.
 - The delivered body is the exact stored bytes; never re-serialise it (DB-07).
 - Logs never contain secrets, API keys, tokens, URL userinfo or query strings (FR-OPS-07).
-- The tenant context is set only in `UnitOfWork.begin()`, from the authenticated principal.
+- The tenant context is set only in `UnitOfWork.begin()`, from the authenticated principal; every tenant table has RLS.
+- Endpoint URLs pass the SSRF checks on save and at every attempt (FR-END-02); 3xx responses are never followed (FR-DEL-09). Signing secrets are stored with envelope encryption (FR-SEC-01).
 
 ## Commands (run from `backend/`)
 

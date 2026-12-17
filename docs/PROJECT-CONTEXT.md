@@ -2,7 +2,19 @@
 
 Handoff for Claude Code and for any new chat. It summarises everything decided so far, says exactly what to build in V1 and what not to, and records how the author wants to work. The detailed source of truth is `docs/sdlc/SDLC-record.md` (planning, requirements RB-1.6, design DS-1.5). If this file and the SDLC record disagree, the SDLC record wins.
 
-Last updated: 11 December 2026.
+Last updated: 17 December 2026.
+
+**Read by section, not whole** (`grep -n "^##" docs/PROJECT-CONTEXT.md` gives line numbers):
+
+| Need | Section |
+| --- | --- |
+| Quick context: author, constraints, what the project is | §1, §2 |
+| Settled decisions, baselines, accepted CRs | §3 |
+| Current state: milestones, V1.1, Shoulds/Coulds, V2 boundary | §4.2, §4.4, §4.5 |
+| V1.0 requirement list | §4.1 |
+| History: per-commit implementation notes (long; read only to trace a past change) | §4.3 |
+| Code rules (summary of `CLAUDE.md`) | §5 |
+| Learning plan (only for study sessions) | §6 |
 
 ---
 
@@ -76,7 +88,7 @@ Also in V1.0:
 
 **Resume priority:** M1–M5 give a working, tested delivery path and are enough to start applying. M6–M7 follow before V1.0 is called done.
 
-### 4.3 Done so far (commits on `main`)
+### 4.3 Done so far (commits on `main`; historical record, read only when tracing a past change)
 
 - **Commit 1, skeleton:** layer packages; `backend/pyproject.toml` with ruff, strict mypy, pytest, the 80% coverage gate and 7 import-linter contracts; `docker-compose.yml` (PostgreSQL only); `.github/workflows/ci.yml`; `CLAUDE.md`; `LEARNING.md`; `docs/sdlc/SDLC-record.md`.
 - **Commit 2, domain:** `core/errors.py`, `core/clock.py`; `domain/delivery_state.py` (states, T1–T10); `domain/retry_classes.py` + `config/retry_classes.toml`; `domain/retry_policy.py` (schedules, jitter, `Retry-After`, 429 pause); `domain/subscriptions.py`. 92 tests, 100% coverage of `domain/`. CI green.

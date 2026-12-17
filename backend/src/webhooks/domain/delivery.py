@@ -160,9 +160,9 @@ def counts_for_breaker(outcome: Outcome) -> bool:
 
 
 def redact_url(url: str) -> str:
-    """Scheme, host (and optional port), and path only: strip userinfo, query, and fragment."""
+    """Scheme and host (and optional port) only: paths can hold tokens (Slack-style URLs)."""
     parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.port:
         host = f"{host}:{parts.port}"
-    return f"{parts.scheme}://{host}{parts.path}"
+    return f"{parts.scheme}://{host}"

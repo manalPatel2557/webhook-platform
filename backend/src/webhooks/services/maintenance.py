@@ -114,9 +114,9 @@ class MaintenanceService:
         self._storage = storage
         self._guard = guard
         self._archive = archive
-        if archive is not None and (cipher is None or storage is None):
+        if archive is not None and (cipher is None or storage is None or guard is None):
             # else retention would purge only archived days and never purge anything
-            raise ValueError("archiving needs a cipher and object storage")
+            raise ValueError("archiving needs a cipher, object storage and a URL guard")
 
     async def run_once(self) -> None:
         async with self._uow.advisory_lock("webhooks:maintenance") as acquired:
@@ -145,7 +145,12 @@ class MaintenanceService:
 
     async def _archive_expired_days(self, tenant_id: str) -> None:
         """FR-OPS-09: export, encrypt, upload and HEAD-verify each past-retention day."""
-        if self._archive is None or self._cipher is None or self._storage is None:
+        if (
+            self._archive is None
+            or self._cipher is None
+            or self._storage is None
+            or self._guard is None
+        ):
             return
         async with self._uow.begin(tenant_id=tenant_id) as repos:
             days = await repos.maintenance.unarchived_days_before(self._days)
@@ -159,9 +164,7 @@ class MaintenanceService:
             blob = pack_archive_blob(tenant_id, day, sealed)
             sha256_hex = hashlib.sha256(blob).hexdigest()
             key = archive_object_key(self._archive.prefix, tenant_id, day)
-            address = ""
-            if self._guard is not None:
-                address = (await self._guard.check(self._archive.endpoint_url))[0]
+            address = (await self._guard.check(self._archive.endpoint_url))[0]
             outcome = await self._storage.put_object(
                 self._archive.endpoint_url,
                 address,

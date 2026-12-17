@@ -15,6 +15,7 @@ from datetime import UTC
 from webhooks.core.clock import Clock
 from webhooks.core.errors import (
     BadRequestError,
+    ConflictError,
     FieldError,
     IdempotencyConflictError,
     NotFoundError,
@@ -140,6 +141,15 @@ class IngestionService:
                 for e in await repos.endpoints.list_enabled(app.id)
                 if any(matches(f, event_type) for f in e.filters)
             ]
+            if encrypt:
+                presealed = {e.id: e.transform for e in pre_endpoints}
+                if any(
+                    e.transform is not None
+                    and (e.id not in presealed or presealed[e.id] != e.transform)
+                    for e in endpoints
+                ):
+                    # its transformed body was not sealed before this transaction (FR-SEC-05)
+                    raise ConflictError("Endpoints changed during the request; retry it.")
             matched = [e.id for e in endpoints]
             accepted = Accepted(message_id, event_type, now, len(matched))
             if idempotency_key is not None:

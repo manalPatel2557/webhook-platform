@@ -20,6 +20,7 @@ from webhooks.domain.retry_classes import ErrorClass
 from webhooks.security.redaction import MAX_BYTES, redact, redact_headers
 
 TIMEOUT = 15.0
+MAX_ARCHIVE_BYTES = 1 << 30  # get_object reads whole archives; a truncated one fails its GCM check
 
 
 def _hmac_sha256(key: bytes, msg: str) -> bytes:
@@ -116,11 +117,14 @@ class HttpxObjectStorage:
         key: str,
         body: bytes = b"",
         extra_headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
+        limit: int = MAX_BYTES,
+    ) -> tuple[httpx.Response, bytes]:
+        if not address:
+            raise ValueError("S3 requests must be pinned to an SSRF-checked address")
         base = httpx.URL(endpoint_url)
         path = _canonical_path(base.path, bucket, key)
         target = base.copy_with(path=path, query=None)
-        pinned = target.copy_with(host=address) if address else target
+        pinned = target.copy_with(host=address)
         hdrs = sign_v4_headers(
             method,
             host=base.netloc.decode("ascii"),
@@ -136,13 +140,23 @@ class HttpxObjectStorage:
             verify=self._verify, trust_env=False, follow_redirects=False, timeout=self._timeout
         ) as client:
             async with asyncio.timeout(self._timeout):
-                return await client.request(
+                request = client.build_request(
                     method,
                     pinned,
                     headers=hdrs,
                     content=body if body else None,
                     extensions={"sni_hostname": base.host},
                 )
+                resp = await client.send(request, stream=True)
+                try:  # read at most `limit` bytes: the server is not trusted to be small
+                    content = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        content += chunk[: limit - len(content)]
+                        if len(content) >= limit:
+                            break
+                finally:
+                    await resp.aclose()
+        return resp, bytes(content)
 
     async def put_object(
         self,
@@ -161,7 +175,7 @@ class HttpxObjectStorage:
         extra["content-type"] = "application/json"
         began = time.monotonic()
         try:
-            resp = await self._send(
+            resp, content = await self._send(
                 "PUT",
                 endpoint_url,
                 address,
@@ -184,7 +198,7 @@ class HttpxObjectStorage:
             resp.status_code,
             tuple(resp.headers.get_list("retry-after")),
             resp.headers.get("date"),
-            redact(resp.content[:MAX_BYTES]) if resp.content else None,
+            redact(content) if content else None,
             redact_headers(resp.headers.multi_items()),
         )
 
@@ -199,7 +213,7 @@ class HttpxObjectStorage:
         secret_key: str,
         key: str,
     ) -> int | None:
-        resp = await self._send(
+        resp, _ = await self._send(
             "HEAD",
             endpoint_url,
             address,
@@ -224,7 +238,7 @@ class HttpxObjectStorage:
         secret_key: str,
         key: str,
     ) -> bytes | None:
-        resp = await self._send(
+        resp, content = await self._send(
             "GET",
             endpoint_url,
             address,
@@ -233,8 +247,9 @@ class HttpxObjectStorage:
             access_key=access_key,
             secret_key=secret_key,
             key=key,
+            limit=MAX_ARCHIVE_BYTES,
         )
-        return resp.content if resp.status_code == 200 else None
+        return content if resp.status_code == 200 else None
 
 
 def _ms(began: float) -> int:

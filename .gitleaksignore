@@ -1,2 +1,6 @@
 # Fake credential used as redaction test input (sk_live_ prefix, not a key).
 175777be00bc601a21b4f4208622373dff0ef5ef:backend/tests/security/test_redaction.py:stripe-access-token:24
+# Fake query-string key used as URL-redaction test input in the tracing test.
+2404c734aaeee5f6a0fcefe7e2c665119dd196df:backend/tests/unit/observability/test_tracing.py:generic-api-key:40
+# Throwaway cursor key for the CI-only ZAP scan stack.
+a0e08aa316c4241f71dcd8a28bcff30019719042:.github/workflows/security.yml:generic-api-key:125

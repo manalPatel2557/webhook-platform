@@ -11,10 +11,10 @@ from webhooks.observability.tracing import (
 )
 
 
-def test_redact_url_strips_query_fragment_and_userinfo() -> None:
+def test_redact_url_keeps_only_scheme_and_host() -> None:
     dirty = "https://user:pass@hooks.example.com:8443/in/hook?token=whsec_secret&sig=1#frag"
-    assert redact_url(dirty) == "https://hooks.example.com:8443/in/hook"
-    assert redact_url("https://example.com/a?b=c") == "https://example.com/a"
+    assert redact_url(dirty) == "https://hooks.example.com:8443"
+    assert redact_url("https://example.com/T0/B1/s3cr3t?b=c") == "https://example.com"
 
 
 def test_noop_tracer_emits_no_traceparent() -> None:
@@ -50,7 +50,7 @@ def test_recording_tracer_propagates_traceparent_and_blocks_secrets() -> None:
     assert "webhook-signature" not in api_span.attributes
     assert "body" not in api_span.attributes
     assert "authorization" not in worker_span.attributes
-    assert worker_span.attributes["url.target"] == "https://example.com/cb"
+    assert worker_span.attributes["url.target"] == "https://example.com"
 
 
 def test_otel_tracer_with_in_memory_exporter_propagates_and_redacts() -> None:

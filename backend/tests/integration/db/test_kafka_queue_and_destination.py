@@ -184,3 +184,27 @@ async def test_kafka_destination_checks_ssrf_and_produces_signed_record(
     assert isinstance(hdrs, dict)
     assert hdrs["webhook-id"] == shop.message
     assert hdrs["webhook-signature"].startswith("v1,")
+
+
+async def test_claim_job_honours_the_endpoint_rate_limit(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
+) -> None:
+    """FR-END-04 on the Kafka claim path: a 1/s endpoint leases one job per second."""
+    ep = await _endpoint(owner, shop, 2)
+    await owner.execute("UPDATE endpoints SET rate_limit = 1 WHERE id = $1", ep)
+    jobs = [
+        r["id"]
+        for r in await owner.fetch("SELECT id FROM delivery_jobs WHERE endpoint_id = $1", ep)
+    ]
+    svc = DeliveryService(
+        uow,
+        "w-rate",
+        TABLE,
+        cipher=CIPHER,
+        guard=FakeGuard(),
+        transport=_UnusedTransport(),
+        sign=signature_header,
+        clock=SystemClock(),
+    )
+    assert await svc.claim_job(shop.tenant, jobs[0]) is not None
+    assert await svc.claim_job(shop.tenant, jobs[1]) is None

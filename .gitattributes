@@ -1,3 +1,5 @@
 # Shell scripts run inside Linux containers: keep LF even on a Windows checkout
 *.sh text eol=lf
 .githooks/* text eol=lf
+# Compared byte for byte with the regenerated contract in Linux (pre-push hook, CI)
+backend/openapi.json text eol=lf

@@ -16,6 +16,9 @@ updates:
     directory: /dashboard
     schedule:
       interval: weekly
+    ignore:  # Node's types follow the Node 22 runtime (engines, Dockerfile, CI)
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /dashboard
     schedule:

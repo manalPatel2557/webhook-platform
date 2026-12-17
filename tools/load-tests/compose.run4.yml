@@ -1,0 +1,14 @@
+# Run 4 overlay (docs/benchmarks.md), applied identically to V1 and V2: rate limits (FR-OPS-05)
+# raised so the load generator's single IP and key are not throttled, and a receiver answering 500
+# for the noisy-neighbour tenant (NFR-REL-03). Use after compose.bench.yml.
+services:
+  api:
+    environment:
+      WEBHOOK_RATE_IP_PER_MIN: "100000000"
+      WEBHOOK_RATE_KEY_PER_MIN: "100000000"
+  failing-receiver:
+    image: caddy:2.11-alpine
+    command: ["caddy", "respond", "--listen", ":9000", "--status", "500", "fail"]
+    networks:
+      bench:
+        ipv4_address: 203.0.114.11

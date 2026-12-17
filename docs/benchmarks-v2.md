@@ -20,8 +20,8 @@ V2 performance comparison across three topologies under laptop conditions
 
 | Configuration | Ingestion throughput | Ingestion p95 / p99 | Delivery lag p95 | Errors | Status |
 | --- | --- | --- | --- | --- | --- |
-| V1 Monolith (`99f7f46` Run 3 baseline) | 117 msg/s | 1.9 s / 4.2 s (at limit) | 306 ms | 0 | Measured (`docs/benchmarks.md`) |
-| V2 Postgres Monolith | _pending Docker run_ | _pending Docker run_ | _pending Docker run_ | _pending_ | Pending execution |
+| V1 Monolith (`v1.1.0`, run 4) | 65.9 msg/s at 500/s offered; 65.1 msg/s sustained | 34.6 s / 46.0 s at 500/s offered | 243 ms (5 msg/s) | 1.03% peak, 0.81% sustained | Measured (`docs/benchmarks.md` run 4) |
+| V2 Postgres Monolith (`6de874e`, run 4) | 66.3 msg/s at 500/s offered; 52.0 msg/s sustained | 28.7 s / 34.4 s at 500/s offered | 250 ms (5 msg/s) | 0% peak, 0.07% sustained | Measured (`docs/benchmarks.md` run 4; delivery under load and noisy neighbour worse) |
 | V2 Kafka Outbox (`WEBHOOK_QUEUE_BACKEND=kafka`) | _pending Docker run_ | _pending Docker run_ | _pending Docker run_ | _pending_ | Pending execution |
 | V2 Split + Egress Proxy (`docker-compose.split.yml`) | _pending Docker run_ | _pending Docker run_ | _pending Docker run_ | _pending_ | Pending execution |
 

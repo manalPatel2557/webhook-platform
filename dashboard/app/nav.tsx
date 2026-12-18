@@ -22,6 +22,7 @@ export default function Nav() {
       <a href="/members">Members</a>
       <a href="/audit">Audit log</a>
       {isManager(me?.role) && <a href="/usage">Usage</a>}
+      {me?.role === "owner" && <a href="/settings">Settings</a>}
       <span className="spacer" />
       {me && me.memberships.length > 1 && (
         <select aria-label="Tenant" onChange={(e) => pick(e.target.value)} defaultValue="">

@@ -47,7 +47,7 @@ class AiokafkaQueueBroker:
                 bootstrap_servers=self._servers,
                 acks="all",
                 # not idempotent: aiokafka then retries forever, and an outage would hang the relay;
-                # a pointer sent twice is ignored by the fenced claim
+                # a pointer sent twice only wakes the worker twice
                 request_timeout_ms=REQUEST_TIMEOUT_MS,
                 **_internal(self._tls),
             )
@@ -80,7 +80,7 @@ class AiokafkaQueueBroker:
 
 
 class AiokafkaJobConsumer:
-    """Consumes `(tenant_id, job_id)` pointers from Kafka for fenced PostgreSQL claim."""
+    """Consumes `(tenant_id, job_id)` pointers from Kafka: wake-ups for the Dispatcher."""
 
     def __init__(
         self,

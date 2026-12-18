@@ -14,6 +14,9 @@ worker's send slots (its fair share), so one tenant's backlog cannot fill the wo
 another tenant's jobs are ready. A tenant below its share is claimed for the difference only;
 a share left unused is free for the others again at the next pass, where n is recounted.
 
+With the Kafka queue, `wake` starts a pass at once for tenants whose pointers arrived (NFR-SCAL-02).
+Only this loop claims, so the share and the bounds hold on both queues.
+
 Bounds (FR-DEL-10): sends in flight are bounded by count (`max_in_flight`) and by the total
 size of their bodies (`max_bytes`). The worker claims nothing while it is at either bound.
 shortcut: one claim may overshoot the byte bound by up to its own size (at most 10 bodies of
@@ -24,6 +27,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from collections.abc import Iterable
 from functools import partial
 
 from webhooks.core.logging import bind
@@ -82,22 +86,34 @@ class Dispatcher:
         self._tasks: set[asyncio.Task[None]] = set()
         self._skip: dict[str, float] = {}
         self._busy: Counter[str] = Counter()  # sends in flight per tenant
+        self._wake = asyncio.Event()
+
+    def wake(self, tenants: Iterable[str]) -> None:
+        """New work for these tenants: look for it now, not at the next poll (NFR-SCAL-02)."""
+        for tenant in tenants:
+            self._skip.pop(tenant, None)
+        self._wake.set()
 
     async def run(self, stop: asyncio.Event) -> None:
         stopping = asyncio.create_task(stop.wait())
+        waking = asyncio.create_task(self._wake.wait())
         while not stop.is_set():
+            if waking.done():  # before the pass, so a wake during it starts another
+                self._wake.clear()
+                waking = asyncio.create_task(self._wake.wait())
             try:
                 claimed = await self._pass(stop)
             except Exception:  # the database may be restarting: keep the worker alive
                 log.exception("Claim pass failed")
                 claimed = False
-            if not claimed:  # wake on stop, on a finished send (its endpoint has room), or idle
+            if not claimed:  # until stop, a wake, a finished send (its endpoint has room) or idle
                 await asyncio.wait(
-                    {stopping, *self._tasks},
+                    {stopping, waking, *self._tasks},
                     timeout=self._idle,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
         stopping.cancel()
+        waking.cancel()
         await self._drain()
 
     async def _pass(self, stop: asyncio.Event) -> bool:

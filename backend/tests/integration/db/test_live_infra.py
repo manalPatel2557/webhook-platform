@@ -38,9 +38,10 @@ from webhooks.services.maintenance import (
     unpack_archive_blob,
 )
 from webhooks.services.outbox import OutboxRelay
+from webhooks.worker.dispatcher import Dispatcher
 from webhooks.worker.main import _consume_kafka
 
-from .conftest import CIPHER, FakeTransport, Shop, _signed_endpoint, _worker
+from .conftest import CIPHER, FakeTransport, Shop, _signed_endpoint, _worker, running
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("WEBHOOK_LIVE_INFRA") != "true", reason="run by scripts/live-infra.sh"
@@ -198,25 +199,19 @@ class _SlowTransport(FakeTransport):
         return await super().post(url, address, headers, body, capture=capture)
 
 
-async def test_the_kafka_path_delivers_a_batch_at_once_and_commits_it(
+@pytest.mark.usefixtures("only_our_jobs")
+async def test_kafka_pointers_wake_the_dispatcher_and_are_committed(
     uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop, line: Switch
 ) -> None:
-    """One endpoint that takes a second to answer must not hold up the rest of the batch."""
+    """The dispatcher idles for a minute here, so only the pointers can start these deliveries.
+    Endpoints that take a second to answer must not hold up the rest of the batch."""
     topic = _topic()
     await _ready(topic)
     tls = client_ssl_from_env()
-    jobs: list[str] = []
-    for _ in range(20):
-        jobs += await _queue(owner, shop, await _signed_endpoint(owner, shop, 1))
-    broker = AiokafkaQueueBroker(BROKERS, topic, tls=tls)
-    await OutboxRelay(uow, broker).run_once()
-    await broker.close()
-
     consumer = AiokafkaJobConsumer(BROKERS, topic=topic, group_id=topic, tls=tls)
-    await consumer.start()
     stop = asyncio.Event()
-    service = _worker(uow, transport=_SlowTransport())
-    running = asyncio.create_task(_consume_kafka(service, consumer, stop))
+    jobs: list[str] = []
+    dispatcher = Dispatcher(_worker(uow, transport=_SlowTransport()), idle=60)
 
     async def done() -> bool:
         n = await owner.fetchval(
@@ -224,12 +219,21 @@ async def test_the_kafka_path_delivers_a_batch_at_once_and_commits_it(
         )
         return bool(n == len(jobs))
 
-    try:
-        await _eventually(done, 15)  # one at a time would take 20 s
-    finally:
-        stop.set()
-        await running
-        await consumer.close()
+    async with running(dispatcher):
+        await asyncio.sleep(1)  # its first pass is over: the jobs below are found only by a wake
+        for _ in range(20):
+            jobs += await _queue(owner, shop, await _signed_endpoint(owner, shop, 1))
+        broker = AiokafkaQueueBroker(BROKERS, topic, tls=tls)
+        await OutboxRelay(uow, broker).run_once()
+        await broker.close()
+        await consumer.start()
+        consuming = asyncio.create_task(_consume_kafka(dispatcher, consumer, stop))
+        try:
+            await _eventually(done, 15)  # one at a time would take 20 s
+        finally:
+            stop.set()
+            await consuming
+            await consumer.close()
     later = AiokafkaJobConsumer(BROKERS, topic=topic, group_id=topic, tls=tls)
     try:
         for _ in range(8):  # joins the same group: every pointer was committed

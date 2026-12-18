@@ -105,7 +105,7 @@ def test_revoke_marks_the_key_and_is_audited_once(
     assert listed[0]["revoked_at"] is not None
 
     async def actions() -> list[str]:
-        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        conn = await asyncpg.connect(_url("BOOTSTRAP", "webhooks_test").replace("+asyncpg", ""))
         try:
             rows = await conn.fetch(
                 "SELECT action FROM audit_events WHERE target_id = $1 ORDER BY id", key_id
@@ -130,7 +130,7 @@ def test_only_the_owner_changes_settings(client: TestClient, owner: dict[str, st
     viewer = register(client, new_email()).json()
 
     async def add_viewer() -> None:
-        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        conn = await asyncpg.connect(_url("BOOTSTRAP", "webhooks_test").replace("+asyncpg", ""))
         try:
             await conn.execute(
                 "INSERT INTO memberships (tenant_id, user_id, role) VALUES ($1, $2, 'viewer')",

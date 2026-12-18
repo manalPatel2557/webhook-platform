@@ -2093,7 +2093,7 @@ webhook-platform/
 │
 ├── infra/
 │   ├── caddy/Caddyfile             # TLS, body size limit (FR-ING-05)
-│   ├── postgres/                   # roles.sql: owner role, app role without BYPASSRLS
+│   ├── postgres/                   # init-roles.sh: the roles of C.5.4
 │   ├── backup/                     # encrypted pg_dump, off-machine copy, restore test
 │   ├── monitoring/                 # [1.1] prometheus.yml, Grafana dashboards
 │   └── openbao/                    # [1.1] dev config, least-privilege policies
@@ -2654,14 +2654,16 @@ CREATE TABLE audit_events (                          -- insert-only for the app 
 
 #### C.5.4 Roles, row-level security and lookup functions
 
-Four database roles separate who can change the schema from who runs queries; neither application role can bypass RLS or owns a table (NFR-SEC-03).
+Six database roles separate who sets up the server, who can change the schema and who runs queries; neither application role can bypass RLS or owns a table (NFR-SEC-03).
 
 | Role | Login | Used by | Privileges (DB-16) |
 | --- | --- | --- | --- |
-| `webhook_owner` | Migrations and partition maintenance only | Alembic; `maintain-partitions` (DB-19) | Owns schemas `public` and `lookup` and every table; the only role with `CREATE` on either schema |
+| `webhook_bootstrap` | Yes | `infra/postgres/init-roles.sh` only (CR-22, ADR-0032) | The superuser PostgreSQL is initialised with. Creates the other roles; its password is given to no other service |
+| `webhook_owner` | Migrations, partition maintenance, backup and restore only | Alembic; `maintain-partitions` (DB-19); `infra/backup/` | A plain role: no `SUPERUSER`, `BYPASSRLS` or `CREATEROLE`; `CREATEDB` for restores; member of `webhook_lookup`; may `SET ROLE webhook_backup`. Owns the database, schemas `public` and `lookup` and every table; the only role with `CREATE` on either schema |
 | `webhook_app` | Yes | API process | `USAGE` on `public` and `lookup`. SELECT, INSERT, UPDATE, DELETE on tenant tables through RLS, except: INSERT and SELECT only on `audit_events`; INSERT only on `user_sessions`; no SELECT on `api_keys.secret_hash`. SELECT and INSERT on `users`. On `tenants`: INSERT (registration), SELECT, and UPDATE of `name`, `response_capture`, `status` and `deletion_requested_at` only. EXECUTE on `lookup_api_key`, `lookup_session`, `revoke_session`, `lookup_portal_link` |
 | `webhook_worker` | Yes | Worker process | `USAGE` on `public` and `lookup`. SELECT, INSERT, UPDATE on `delivery_jobs` and `delivery_attempts`; SELECT on `endpoints`, `endpoint_secrets`, `messages`; column-level UPDATE on `endpoints` (`last_success_at`, `last_claimed_at`, `gate_closed_at`, `gate_not_before`, `enabled`, `disabled_reason`, `disabled_at`, `updated_at`; the V1.1 breaker columns); DELETE on `delivery_attempts`, `delivery_jobs`, `messages`, `idempotency_records`, `endpoint_secrets` for retention and expiry, and on `applications`, `endpoints`, `endpoint_filters` for soft-delete cleanup (8.9); DELETE on `event_types`, `api_keys` and `memberships` for tenant deletion (DB-17); on `tenants`, SELECT (`id`, `status`, `response_capture`, `deletion_requested_at`) and UPDATE (`name`, `status`); INSERT on `audit_events`. EXECUTE on `due_tenants`, `purge_sessions`. No UPDATE on `url`, filters or secrets |
 | `webhook_lookup` | No | Owns the lookup functions | `BYPASSRLS`; `USAGE` on `public`; column-level SELECT on exactly the columns the functions read, plus `UPDATE (revoked_at)` and DELETE on `user_sessions` |
+| `webhook_backup` | No | `pg_dump --role` in `infra/backup/backup.sh` | `BYPASSRLS` and `pg_read_all_data`: RLS is forced on the owner too, so a dump as the owner would fail. Reads only |
 
 Every tenant-owned table gets the same policy, and every transaction sets the tenant with `set_config('app.tenant_id', :tenant, true)`, which ends with the transaction so it cannot leak through the connection pool:
 
@@ -4251,13 +4253,14 @@ A final AI-assisted review (ChatGPT, rated 9/10, "ready to code") found no new d
 
 The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the design phase is complete (section 11).
 
-### C.12 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20, CR-21, DS-1.6..DS-1.15)
+### C.12 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20 to CR-22, DS-1.6..DS-1.15)
 
 - **CR-20 (`FR-INB-03`):** Inbound deduplication keys by signed sender message ID when the inbound scheme signs one, or by SHA-256 of the raw request body when the scheme signs only the body (`hmac_sha256`, valid within the 24 h idempotency window; operators should prefer timestamped schemes).
 - **CR-21 (Design-record reconciliation from V1 implementation, D5):**
   - **C.3 Ports:** Added `SecretCipher` (`security/encryption.py`), `Tracer` (`observability/tracing.py`), `ObjectStorage` (`security/s3_client.py`), `OutboxRepository`, `KafkaQueueBroker`, and `KafkaDestinationClient` (`integrations/kafka_client.py`); repository ports are introduced alongside the service that calls them.
   - **C.8.3 / C.8.6 Response Shapes & Errors:** Route 26 returns `{"data": [{"version", "scheme", "secret", "public_key", "valid_until"}]}`; HTTP 405 answers `method_not_allowed`; route 31 filters `status` as `succeeded` (2xx) / `failed` (recorded error); route 32 returns `{"data": [{"endpoint_id", "job_id"}]}` (422 `not_delivered` for unsubscribed targets, 202 `[]` when no original endpoint stays enabled); route 34 returns 202 `{"deletion_requested_at"}` (403 `not_a_member` on repeat); endpoint disable cancels waiting jobs with `cancel_reason = 'endpoint_disabled'` (`'endpoint_gone'` on 410).
   - **C.5.5 / A.10 / Security:** Ingestion reads matching endpoints before inserting the idempotency record (`endpoints_matched`) and keeps ingestion queries in `db/repositories/messages.py`; JSON logging uses stdlib `logging` (`core/logging.py`) instead of `structlog`; DR-13 audit checkpoint export arrived with V1.1 `FR-OPS-01` via `lookup.audit_chain_heads()` under plain `webhook_owner`; OWASP ZAP API scanning is enforced via `NFR-SEC-12` in `.github/workflows/security.yml`.
+- **CR-22 (C.5.4, ADR-0032; accepted by the author, 18 December 2026):** PostgreSQL is initialised by a separate superuser, `webhook_bootstrap`; `webhook_owner` is a plain role, and `webhook_backup` (NOLOGIN, `BYPASSRLS`, `pg_read_all_data`) is what `pg_dump` runs as. Reason: PostgreSQL 16 cannot remove `SUPERUSER` from its bootstrap role, so the V2 Compose stack did not start on an empty volume. No requirement changes; NFR-SEC-03 ("migrations run under a separate owner role") now holds with an owner that is not a superuser.
 - **V2 Sprint Completions (DS-1.6..DS-1.15, ADR-0018..0030):**
   - **S1–S3:** Hardened Debian 13 distroless images, Toxiproxy chaos tests, Syft SBOM + keyless `cosign`, ZAP scan, ordered delivery (`FR-DEL-15`), usage metering/plans (`FR-BIL-01..03`), inbound webhooks (`FR-INB-01..03`), plus D1–D4 fixes (`SecretUnsealError`, advisory-locked maintenance, event-type restore, partial unique app external ID, SHA-pinned CI + Trivy backup scan).
   - **S4 (`DS-1.9`):** Declarative JSON transformation DSL (`domain/transform.py`) and nullable per-job `delivery_jobs.body` (`migrations/0016_s4_transformations.py`).

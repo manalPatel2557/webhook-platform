@@ -89,7 +89,7 @@ def test_a_registered_passkey_logs_in(client: TestClient) -> None:
     import asyncio
 
     async def count() -> int:
-        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        conn = await asyncpg.connect(_url("BOOTSTRAP", "webhooks_test").replace("+asyncpg", ""))
         try:
             val: int = await conn.fetchval(
                 "SELECT sign_count FROM passkey_credentials WHERE credential_id = $1",

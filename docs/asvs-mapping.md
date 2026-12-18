@@ -12,7 +12,7 @@ V1.0, with the reason), **N/A**.
 | --- | --- | --- | --- | --- |
 | **V1 Architecture** | | | | |
 | 1.1.6 | Central security controls, not duplicated | Hexagonal layers; one SSRF guard (`security/ssrf.py`), one HTTP client (`security/http_transport.py`), one cipher (`security/encryption.py`) | import-linter contracts (`pyproject.toml`), Semgrep | Met |
-| 1.2.2, 1.2.3 | Components authenticated; least-privilege service accounts | Database roles `webhook_app`, `webhook_worker`, `webhook_lookup`, owner (C.5.4); api and worker use different roles | `integration/db/test_schema_and_grants.py` | Partly: the API and worker use least-privilege roles, but the owner role (migrate, partitions, backup) is a superuser in the local image (`docker-compose.yml` shortcut) |
+| 1.2.2, 1.2.3 | Components authenticated; least-privilege service accounts | Database roles `webhook_app`, `webhook_worker`, `webhook_lookup`, `webhook_backup`, owner (C.5.4, ADR-0032); api and worker use different roles | `integration/db/test_schema_and_grants.py` | Met in Compose: no service but `postgres` holds a superuser credential. Not in `infra/k8s`, which does not create the roles yet |
 | 1.4.1, 1.4.4 | Access control enforced server-side at one trusted point | `api/dependencies.py` (`authorize(scope)`, membership); tenant context set only in `UnitOfWork.begin()` | `integration/api/test_tenant_and_keys.py`, `integration/db/test_rls_and_lookups.py` | Met |
 | 1.5.x, 1.6.x | Input handling and crypto architecture | Pydantic schemas at the API edge; key-provider port with envelope encryption (ADR 0004) | see V5, V6 | Met |
 | 1.14.1, 1.14.6 | Segregated components; no unsupported technology | Compose network; only caddy published, on 127.0.0.1; database on 127.0.0.1 only | `docker-compose.yml`; release port scan (T25) | Met |
@@ -77,4 +77,4 @@ V1.0, with the reason), **N/A**.
 - 2.1.7 breached-password check; 2.2.1 rate limiting and lockout (R3, FR-OPS-05).
 - 7.3.3 tamper-evident audit log (FR-OPS-01 hash chain, DR-13 checkpoint, CR-06).
 - 6.4.x external key store (OpenBao, FR-SEC-06).
-- 1.2.x owner role as a plain role, not a superuser, before a hosted deployment.
+- 1.2.x Kubernetes manifests: create the database roles with a separate bootstrap superuser (ADR-0032).

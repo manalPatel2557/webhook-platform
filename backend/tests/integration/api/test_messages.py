@@ -20,7 +20,7 @@ Headers = dict[str, str]
 
 def _sql(query: str, *args: object) -> Any:
     async def run() -> Any:
-        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        conn = await asyncpg.connect(_url("BOOTSTRAP", "webhooks_test").replace("+asyncpg", ""))
         try:
             return await conn.fetch(query, *args)
         finally:

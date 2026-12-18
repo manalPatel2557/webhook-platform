@@ -106,8 +106,8 @@ V2 needed one workaround: on a fresh volume its postgres exits, because `init-ro
 `ALTER ROLE webhook_owner NOSUPERUSER` (`WEBHOOK_PLAIN_OWNER=true`) and PostgreSQL 16 refuses
 that on the bootstrap user ("The bootstrap user must have the SUPERUSER attribute"). The V2 runs
 set `WEBHOOK_PLAIN_OWNER=false`, so the owner stays a superuser as in V1. The owner role is used
-only by `migrate` and `partitions`, not on the measured paths. **This is an open V2 defect**: the
-Compose stack does not start as committed (CI never takes that branch).
+only by `migrate` and `partitions`, not on the measured paths. Fixed afterwards by V2-VERIFY-02
+(ADR-0032): a separate bootstrap superuser, so no workaround is needed.
 
 ### Scenarios
 
@@ -164,13 +164,13 @@ V1 from a worktree (`git worktree add <dir> v1.1.0`), V2 from `main`; per scenar
 ```
 docker compose -p whbench --env-file <bench.env> -f docker-compose.yml -f tools/load-tests/compose.bench.yml -f tools/load-tests/compose.run4.yml up -d --scale worker=4
 docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s:ro" -e RATE=5 -e DURATION=2m grafana/k6:2.4.0 run /s/ingest.js
-docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/delivery.sql
-docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/recovery.sql
+docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/delivery.sql
+docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks -v since="<run start>" -v tenant=<ten_...> -f - < tools/load-tests/recovery.sql
 docker compose -p whbench down -v --remove-orphans
 ```
 
 The noisy tenant adds `-e RATE=50 -e DURATION=150s -e RECEIVER=http://203.0.114.11:9000/fail`.
-For V2, also set `WEBHOOK_PLAIN_OWNER: "false"` on postgres until the bootstrap-role defect is fixed.
+On commits before ADR-0032, use `-U webhook_owner`, and for V2 set `WEBHOOK_PLAIN_OWNER: "false"` on postgres.
 
 ## Run 3 — 14 December 2026, after CR-11 (`due_tenants()` probe), dev machine
 
@@ -293,13 +293,13 @@ decided.
 ```
 docker compose -p whbench --env-file <bench.env> -f docker-compose.yml -f tools/load-tests/compose.bench.yml up -d --build
 docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s" -e RATE=500 -e DURATION=2m -e EMAIL=bench-<unique>@example.com grafana/k6:2.4.0 run /s/ingest.js
-docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v since="<run start, UTC>" < tools/load-tests/delivery.sql
+docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks -v since="<run start, UTC>" < tools/load-tests/delivery.sql
 docker compose -p whbench stop worker
-docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks -v tenant=<ten_...> -v messages=500000 < tools/load-tests/seed_attempts.sql
+docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks -v tenant=<ten_...> -v messages=500000 < tools/load-tests/seed_attempts.sql
 docker run --rm --network whbench_default -v "$PWD/tools/load-tests:/s" -e EMAIL=<the ingest EMAIL> grafana/k6:2.4.0 run /s/lists.js
 docker compose -p whbench down -v
 ```
 
-`<bench.env>` needs `POSTGRES_PASSWORD`, `WEBHOOK_APP_PASSWORD`, `WEBHOOK_WORKER_PASSWORD`,
+`<bench.env>` needs `POSTGRES_PASSWORD`, `WEBHOOK_OWNER_PASSWORD`, `WEBHOOK_APP_PASSWORD`, `WEBHOOK_WORKER_PASSWORD`,
 `WEBHOOK_CURSOR_KEY`, `WEBHOOK_MASTER_KEY_FILE` (32 random bytes, base64) and
 `WEBHOOK_DEV_MODE=true`.

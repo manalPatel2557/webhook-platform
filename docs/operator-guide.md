@@ -51,7 +51,8 @@ There are three separate things to keep safe, and each is stored apart from the 
 
 The `backup` service (`infra/backup/backup.sh`) runs once at start, then every 24 hours:
 
-- `pg_dump --format=custom` of the whole database, as the owner role;
+- `pg_dump --format=custom` of the whole database; the owner role signs in and switches to
+  `webhook_backup`, the read-only role that row-level security does not filter (ADR-0032);
 - encrypted with `age` to `BACKUP_AGE_RECIPIENT` as it is written: no unencrypted dump ever
   touches disk;
 - written to the `backups` volume, then copied to `BACKUP_OFFSITE_DIR`, as
@@ -107,6 +108,42 @@ and the master key file (section 2), then:
 
 Messages accepted after the backup was taken are lost; senders that retry with the same
 `Idempotency-Key` are accepted again.
+
+### Upgrading an older volume (bootstrap role, ADR-0032)
+
+PostgreSQL's first role is a superuser for good. Volumes made before 18 December 2026 have
+`webhook_owner` as that role. They still start and migrate, but the owner stays a superuser. To get
+the plain owner, move the data to a new volume; the old one is kept.
+
+In `.env`, set `WEBHOOK_OWNER_PASSWORD` to the **old** `POSTGRES_PASSWORD`, and give
+`POSTGRES_PASSWORD` a new value (`POSTGRES_USER` is no longer read). Then:
+
+1. Stop the writers, start PostgreSQL on the old volume and add the missing `webhook_backup` role.
+   Backups of an old volume fail until this is done, even if you don't move the data:
+
+   ```
+   docker compose stop api worker partitions
+   docker compose up -d postgres
+   docker compose exec -e POSTGRES_USER=webhook_owner postgres sh /docker-entrypoint-initdb.d/init-roles.sh
+   ```
+
+2. Take a backup, then stop the old stack. `down` without `-v` keeps its volumes:
+
+   ```
+   docker compose --profile backup run --rm --no-deps backup sh /backup/backup.sh
+   docker compose --profile backup down
+   ```
+
+3. Start a stack with a new name, and so a new volume, and follow "Recovering onto a new server"
+   above with that name in every command (`docker compose -p webhooks2 ...`). Restore from
+   `BACKUP_OFFSITE_DIR`: the local `backups` volume belongs to the old name.
+4. Check it: this must print `f`.
+
+   ```
+   docker compose -p webhooks2 exec postgres psql -U webhook_bootstrap -d webhooks -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = 'webhook_owner'"
+   ```
+
+Keep the old volume until `restore-check` passes on the new stack.
 
 ### Restore test before each release (DR-11, C.5.8)
 

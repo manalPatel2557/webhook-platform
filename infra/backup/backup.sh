@@ -23,7 +23,8 @@ name="webhooks-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
 chain="${name%.dump.age}.audit-chain.tsv"
 trap 'rm -f "$LOCAL/$name.part" "$OFFSITE/$name.part" "$LOCAL/$chain.part" "$OFFSITE/$chain.part"' EXIT
 
-pg_dump --format=custom | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" >"$LOCAL/$name.part"
+# --role: the owner is a plain role and RLS is forced on it, so pg_dump as the owner would fail
+pg_dump --format=custom --role=webhook_backup | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" >"$LOCAL/$name.part"
 mv "$LOCAL/$name.part" "$LOCAL/$name"
 cp "$LOCAL/$name" "$OFFSITE/$name.part"
 mv "$OFFSITE/$name.part" "$OFFSITE/$name"

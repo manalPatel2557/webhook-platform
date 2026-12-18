@@ -93,12 +93,12 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_DB: webhooks
-          POSTGRES_USER: webhook_owner
-          POSTGRES_PASSWORD: zap-owner-pw
+          POSTGRES_USER: webhook_bootstrap
+          POSTGRES_PASSWORD: zap-bootstrap-pw
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U webhook_owner -d webhooks"
+          --health-cmd "pg_isready -U webhook_bootstrap -d webhooks"
           --health-interval 5s --health-timeout 3s --health-retries 10
       valkey:
         image: valkey/valkey:8-alpine
@@ -113,9 +113,10 @@ jobs:
         working-directory: backend
         env:
           PGHOST: 127.0.0.1
-          PGPASSWORD: zap-owner-pw
-          POSTGRES_USER: webhook_owner
+          PGPASSWORD: zap-bootstrap-pw
+          POSTGRES_USER: webhook_bootstrap
           POSTGRES_DB: webhooks
+          WEBHOOK_OWNER_PASSWORD: zap-owner-pw
           WEBHOOK_APP_PASSWORD: zap-app-pw
           WEBHOOK_WORKER_PASSWORD: zap-worker-pw
           WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:zap-owner-pw@127.0.0.1:5432/webhooks

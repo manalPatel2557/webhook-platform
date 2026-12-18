@@ -40,6 +40,72 @@ async def test_lookup_role_cannot_log_in(owner: asyncpg.Connection) -> None:
     assert (row["rolcanlogin"], row["rolbypassrls"]) == (False, True)
 
 
+async def test_owner_is_a_plain_role_that_owns_the_schema(
+    owner: asyncpg.Connection, plain_owner: asyncpg.Connection
+) -> None:
+    """ADR-0032: the bootstrap superuser owns nothing here and webhook_owner is not one."""
+    assert await plain_owner.fetchval("SELECT current_user") == "webhook_owner"
+    row = await owner.fetchrow(
+        "SELECT rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, rolreplication, rolcreatedb"
+        " FROM pg_roles WHERE rolname = 'webhook_owner'"
+    )
+    assert row is not None
+    assert tuple(row.values()) == (True, False, False, False, False, True)
+    foreign = await owner.fetch(
+        "SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS held_by FROM pg_class c"
+        " WHERE c.relnamespace = 'public'::regnamespace AND c.relowner <> 'webhook_owner'::regrole"
+        " UNION ALL SELECT nspname, pg_get_userbyid(nspowner) FROM pg_namespace"
+        " WHERE nspname = 'lookup' AND nspowner <> 'webhook_owner'::regrole"
+        " UNION ALL SELECT datname, pg_get_userbyid(datdba) FROM pg_database"
+        " WHERE datname = current_database() AND datdba <> 'webhook_owner'::regrole"
+        " UNION ALL SELECT proname, pg_get_userbyid(proowner) FROM pg_proc"
+        " WHERE pronamespace = 'lookup'::regnamespace AND proowner <> 'webhook_lookup'::regrole"
+    )
+    assert foreign == []
+
+
+async def test_only_the_owner_role_creates_in_the_lookup_schema(owner: asyncpg.Connection) -> None:
+    """0001 lends webhook_lookup CREATE while migrations run; 0019 takes it back (C.5.4)."""
+    can_create = await owner.fetch(
+        "SELECT rolname FROM pg_roles WHERE rolname LIKE 'webhook%' AND NOT rolsuper"
+        " AND has_schema_privilege(oid, 'lookup', 'CREATE')"
+    )
+    assert [r["rolname"] for r in can_create] == ["webhook_owner"]
+
+
+async def test_rls_binds_the_owner_too(plain_owner: asyncpg.Connection, seed: Seed) -> None:
+    assert await plain_owner.fetch("SELECT id FROM endpoints") == []
+    async with tenant(plain_owner, seed.tenant):
+        rows = await plain_owner.fetch("SELECT id FROM endpoints")
+    assert [r["id"] for r in rows] == [seed.endpoint]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SET ROLE webhook_bootstrap",
+        "SET ROLE webhook_owner",
+        "SET ROLE webhook_lookup",
+        "SET ROLE webhook_backup",
+        "ALTER ROLE CURRENT_USER SUPERUSER",
+        "ALTER ROLE CURRENT_USER BYPASSRLS",
+        "CREATE ROLE sneaky",
+        "CREATE DATABASE sneaky",
+        "ALTER SYSTEM SET log_statement = 'all'",
+        "COPY (SELECT 1) TO PROGRAM 'true'",
+        "SELECT pg_read_file('postgresql.conf')",
+        "SELECT rolpassword FROM pg_authid",
+        "SET session_replication_role = replica",
+    ],
+)
+async def test_runtime_roles_cannot_act_as_a_superuser(
+    app: asyncpg.Connection, worker: asyncpg.Connection, statement: str
+) -> None:
+    for conn in (app, worker):
+        with _DENIED:
+            await conn.execute(statement)
+
+
 @pytest.mark.parametrize(
     "ddl",
     [

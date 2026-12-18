@@ -5,6 +5,7 @@ passed to the services; routes reach the services through `app.state`. Building 
 lifespan, not at import, lets `app.openapi()` run without a database.
 """
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -63,6 +64,9 @@ from webhooks.services.replay import ReplayService
 from webhooks.services.tenants import TenantService
 from webhooks.services.usage import UsageService
 
+# ten requests per pooled connection (pooled_engine keeps 10): about a second's work for one process
+DEFAULT_MAX_IN_FLIGHT = 100
+
 
 def _cursor_key() -> bytes:
     key = os.environ["WEBHOOK_CURSOR_KEY"]
@@ -120,6 +124,9 @@ def create_app(
         app.state.usage = UsageService(uow, now)
         valkey_url = os.environ.get("WEBHOOK_VALKEY_URL")  # FR-OPS-05; unset: no rate limits
         app.state.limiter = ValkeyRateLimiter(valkey_url) if valkey_url else None
+        if role != "management":  # per process; the middleware takes one slot per request
+            slots = int(os.environ.get("WEBHOOK_MAX_IN_FLIGHT_REQUESTS") or DEFAULT_MAX_IN_FLIGHT)
+            app.state.request_slots = asyncio.Semaphore(slots)
         app.state.health = HealthService(uow)  # the API needs PostgreSQL only (FR-OPS-03)
         app.state.clock = now
         app.state.cursors = Cursors(_cursor_key(), now)

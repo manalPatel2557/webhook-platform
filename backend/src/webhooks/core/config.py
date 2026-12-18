@@ -37,6 +37,7 @@ RULES: dict[str, tuple[Callable[[str], bool], str]] = {
     "WEBHOOK_KAFKA_DESTINATIONS": (_bool, "true or false"),
     "WEBHOOK_KEY_PROVIDER": (lambda v: v in ("local", "openbao"), "local or openbao"),
     "WEBHOOK_MASTER_KEY_FILE": (_file, "an existing file"),
+    "WEBHOOK_MAX_IN_FLIGHT_REQUESTS": (_int(1, 10000), "a whole number 1-10000"),
     "WEBHOOK_OPENBAO_URL": (_prefix("http://", "https://"), "an http(s):// URL"),
     "WEBHOOK_OPENBAO_TOKEN_FILE": (_file, "an existing file"),
     "WEBHOOK_PUBLIC_URL": (_prefix("http://", "https://"), "an http(s):// URL"),

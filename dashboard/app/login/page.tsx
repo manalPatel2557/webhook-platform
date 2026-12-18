@@ -26,7 +26,7 @@ export default function Login() {
     }
   };
   return (
-    <form className="login card" onSubmit={submit}>
+    <form className="login card" method="post" onSubmit={submit}>
       <h1>{mode === "login" ? "Sign in" : "Create an account"}</h1>
       <label>Email<input name="email" type="email" required autoComplete="email" /></label>
       <label>Password<input name="password" type="password" required minLength={mode === "register" ? 12 : 1}

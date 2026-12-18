@@ -71,7 +71,7 @@ export default function Members() {
         </table>
 
         <h2>Join another tenant</h2>
-        <form className="inline" onSubmit={accept}>
+        <form className="inline" method="post" onSubmit={accept}>
           <input name="token" placeholder="Invitation code (whi_...)" required size={50} />
           <button>Accept invitation</button>
         </form>

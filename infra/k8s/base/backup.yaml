@@ -59,8 +59,16 @@ spec:
             - name: backup
               image: webhook-platform/backup:local
               imagePullPolicy: Never  # never a stranger's image of this name from a public registry
-              # Kubernetes' own back-off is at most 6 minutes; as in Compose, retry after an hour
-              command: ["sh", "-c", "until sh /backup/backup.sh; do sleep 3600; done"]
+              # The network policies reach a new pod about a second late, so first wait for postgres, 30
+              # tries (about a minute). Kubernetes' own back-off is at most 6 minutes; as in Compose,
+              # retry after an hour.
+              command:
+                - sh
+                - -c
+                - |
+                  n=0
+                  until pg_isready -q -t 2 || [ "$n" -ge 30 ]; do n=$((n + 1)); sleep 2; done
+                  until sh /backup/backup.sh; do sleep 3600; done
               env:
                 - name: PGHOST
                   value: postgres

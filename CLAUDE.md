@@ -1,8 +1,8 @@
 # CLAUDE.md — rules for working in this repository
 
-This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers, Next.js dashboard). The planning, requirements (**RB-1.6**) and design (**DS-1.5**) record, with every accepted change request (CR-01 to CR-19), is `docs/sdlc/SDLC-record.md`. The design is the source of truth; requirements change only through a change request (SDLC B.16).
+This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers, Next.js dashboard). The planning, requirements (**RB-1.6**) and design (**DS-1.5**) record, with every accepted change request (CR-01 to CR-24), is `docs/sdlc/SDLC-record.md`. The design is the source of truth; requirements change only through a change request (SDLC B.16).
 
-**Scope now:** V1.0, V1.1, Shoulds and Coulds are built and committed. Next is V2 sprint S0 (verify) in SDLC C.11.5. Don't build beyond the current sprint or block.
+**Scope now:** V1 is tagged `v1.1.0`; every V2 sprint (S0 to S10) is built. What remains is the consolidated V2 verification in `docs/V2-IMPLEMENTATION-TRACKER.md`. Don't add features.
 
 ## Starting a session (read selectively, never whole large files)
 

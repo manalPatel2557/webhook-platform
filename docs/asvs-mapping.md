@@ -56,6 +56,7 @@ V1.0, with the reason), **N/A**.
 | **V9 Communications** | | | | |
 | 9.1.1 | TLS for all client connections | TLS at the Cloudflare edge; caddy sends HSTS; endpoint URLs must be HTTPS outside dev mode (FR-END-10) | `integration/api/test_endpoints.py` | Partly: the edge-to-caddy hop is inside the tunnel, caddy serves plain HTTP on the Compose network |
 | 9.2.1 | Outbound TLS verified | `PinnedTransport` checks the certificate for the URL's host (SNI) while connecting to the pinned IP | `security/test_http_transport.py` | Met |
+| 9.2.2 | Encrypted, authenticated connections between components | Split stack: TLS with a certificate from the internal CA on every hop (NFR-SEC-08, ADR-0033) | `unit/security/test_egress_and_mtls.py`, `scripts/split-smoke.sh` | Met in `docker-compose.split.yml`. Also on every hop of `infra/k8s` (ADR-0034, `scripts/k8s-smoke.sh`). The default Compose stack uses plain connections on its own network |
 | **V10 Malicious code** | | | | |
 | 10.3.2 | Dependencies and integrity | pip-audit, Trivy, gitleaks, Semgrep, Bandit in CI; Dependabot (T29) | `.github/workflows/security.yml` | Met |
 | **V11 Business logic** | | | | |
@@ -77,4 +78,4 @@ V1.0, with the reason), **N/A**.
 - 2.1.7 breached-password check; 2.2.1 rate limiting and lockout (R3, FR-OPS-05).
 - 7.3.3 tamper-evident audit log (FR-OPS-01 hash chain, DR-13 checkpoint, CR-06).
 - 6.4.x external key store (OpenBao, FR-SEC-06).
-- 1.2.x Kubernetes manifests: create the database roles with a separate bootstrap superuser (ADR-0032).
+- 1.2.x Kubernetes database roles: closed by ADR-0034 (`init-roles.sh` runs there as `webhook_bootstrap`).

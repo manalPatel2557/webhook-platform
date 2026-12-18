@@ -56,4 +56,4 @@ jobs:
           docker run --rm -v "$PWD/tests/contract:/c:ro" -v "$RUNNER_TEMP:/f:ro" node:24-slim \
             node /c/verify_mldsa65.mjs /f/fixtures_mldsa65.json
           docker run --rm -v "$PWD/tests/contract/mldsa65:/g" -v "$RUNNER_TEMP:/f:ro" golang:1.25 \
-            sh -c 'cd /g && go mod tidy && go run . /f/fixtures_mldsa65.json'
+            sh -c 'cd /g && go run . /f/fixtures_mldsa65.json'

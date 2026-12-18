@@ -18,6 +18,7 @@ secrets/
 certs/
 *.tfstate
 *.tfstate.*
+.terraform/
 tools/load-tests/results/
 
 # Editors and OS

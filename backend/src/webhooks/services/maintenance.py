@@ -41,6 +41,7 @@ class ArchiveConfig:
     access_key: str
     secret_key: str
     prefix: str = "archives"
+    allow_private: bool = False  # a store on the operator's own network: plain http, private IP
 
     @classmethod
     def from_env(cls) -> "ArchiveConfig | None":
@@ -58,6 +59,7 @@ class ArchiveConfig:
             access_key=access_key,
             secret_key=secret_key,
             prefix=os.environ.get("WEBHOOK_ARCHIVE_S3_PREFIX", "archives"),
+            allow_private=os.environ.get("WEBHOOK_ARCHIVE_S3_ALLOW_PRIVATE", "false") == "true",
         )
 
 

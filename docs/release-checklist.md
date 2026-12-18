@@ -12,7 +12,7 @@ Last run: 14 December 2026, on `main` after `99f7f46` plus the M7 block 7 change
 | NFR-SEC-04 | Encryption review | Read `security/encryption.py`, `security/key_provider/local.py`, `domain/secrets.py`, `services/endpoints.py`, `services/auth.py`, `services/api_keys.py` against the requirement | **Pass.** AES-256-GCM with a fresh 256-bit data key and random 96-bit nonce per seal; the data key is wrapped (RFC 3394) by the key provider and stored with its key ID; associated data is `tenant/endpoint/version`; session tokens and API key secrets stored as SHA-256 only; passwords as Argon2id. `v2a` keys, portal and refresh tokens are V1.1 |
 | NFR-SEC-05 | ASVS Level 2 mapping | `docs/asvs-mapping.md` | **Pass**, with the V1.1 gaps listed at its end |
 | NFR-MAIN-03 | ADRs | `docs/adr/README.md`: 0001–0014 in SDLC C.10, 0015–0017 from the build | **Pass** |
-| NFR-PERF-05 | Connection pools | `api/main.py` and `worker/main.py` create one SQLAlchemy engine per process at start-up (QueuePool, 5 + 10 overflow); no code opens a connection per request | **Pass** (code review; the benchmark ran through the same pools) |
+| NFR-PERF-05 | Connection pools | `api/main.py` and `worker/main.py` create one SQLAlchemy engine per process at start-up (5 + 10 overflow then; since V2 `pooled_engine`, 10 connections, none closed after use); no code opens a connection per request | **Pass** (code review; the benchmark ran through the same pools) |
 | NFR-PERF-06 | Benchmark states its conditions | `docs/benchmarks.md` | **Pass** |
 | NFR-PORT-01 | `docker compose up` from a fresh clone | `git clone` into an empty folder (block 7 files copied in), then the README "Run it" steps unchanged: `.env` from `.env.example`, a new `master.key`, `docker compose up -d --build` | **Pass.** postgres healthy, migrate exited 0, api, caddy, partitions up, worker healthy; `/readyz` and `/healthz` 200 through caddy |
 | NFR-COST-01 | Zero cost | Every image is open source (`python:3.12-slim`, `postgres:16-alpine`, `caddy`, `cloudflare/cloudflared`, `grafana/k6`); the repository is public, so GitHub Actions is free; the tunnel is a free quick tunnel with no account; no paid service is configured | **Pass** |
@@ -41,12 +41,11 @@ integration job uploads `junit.xml` and `coverage.xml`. The same checks run loca
 
 ## V2 verification (S4–S10)
 
-State on 18 December 2026 (V2-VERIFY-02): items 1 to 3 pass, including the Compose stack on a fresh volume
-(ADR-0032). Item 4: only the split mTLS stack was tried; it starts once each service can read its key, which
-`scripts/gen-mtls-certs.py` does not arrange yet. The rest of item 4 and item 5 were not run.
+State and evidence: `docs/V2-IMPLEMENTATION-TRACKER.md`. Every item below must be run again on the
+release commit, in the consolidated verification; none counts as passed for the release yet. Last run before the release commit, on the same tree: 18 December 2026.
 
 1. Regenerate `backend/requirements.lock` and `backend/requirements-dev.lock` (adds `opentelemetry-*`, `aiokafka`) and `backend/openapi.json` (`make openapi`).
-2. Run `scripts/verify-block.ps1 -Mode release -AllowInstall` (ruff, strict mypy, 7 import-linter contracts, pytest with PostgreSQL + Redis + Chaos, contract verifiers for `v1` only; run the `v2a` and `mldsa65` steps of `contract.yml` separately).
+2. Run `scripts/verify-block.ps1 -Mode release -AllowInstall` (ruff, strict mypy, 7 import-linter contracts, pytest with PostgreSQL + Redis + Chaos, contract verifiers for `v1`, `v2a` and `mldsa65`; scanners with `npm audit` and the infrastructure configuration).
 3. Verify `tests/contract/verify_mldsa65.mjs` (Node >=24.7) and `tests/contract/mldsa65/verify.go` (Go 1.25 + `cloudflare/circl`).
-4. Smoke test Caddy PQ TLS (`--profile pq-tls`, `curves x25519mlkem768`), tracing (`--profile tracing`), SeaweedFS S3 archive + `cli/admin.py fetch-archive` (`--profile storage`), Kafka outbox (`--profile kafka`), and split mTLS stack (`scripts/gen-mtls-certs.py` + `docker-compose.split.yml`).
-5. Validate Kubernetes manifests (`kubectl apply --dry-run=client -k infra/k8s/base`), OpenTofu (`tofu -chdir=infra/terraform validate`), and export V2 benchmark metrics (`tools/load-tests/run-v2-bench.sh` -> `docs/benchmarks-v2.md`).
+4. Smoke test Caddy PQ TLS (`sh scripts/pq-smoke.sh`), tracing (`--profile tracing`), SeaweedFS S3 archive + `cli/admin.py fetch-archive` (`--profile storage`), Kafka outbox (`--profile kafka`), and split mTLS stack (`sh scripts/split-smoke.sh`, and again with `QUEUE=kafka`). Outages and recovery of Kafka, S3 and Valkey: `sh scripts/live-infra.sh`.
+5. Validate Kubernetes manifests (`kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/base`), OpenTofu (`tofu -chdir=infra/terraform validate`), then a live cluster (`sh scripts/k8s-up.sh`, `sh scripts/k8s-smoke.sh`), and export V2 benchmark metrics (`tools/load-tests/run-v2-bench.sh` -> `docs/benchmarks-v2.md`).

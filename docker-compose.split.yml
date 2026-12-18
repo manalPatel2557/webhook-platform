@@ -1,8 +1,48 @@
 # Split-service Compose topology with network-isolated worker, SSRF egress proxy, and
 # internal mTLS (NFR-SCAL-03, NFR-SEC-07, NFR-SEC-08).
-# Prerequisite: python scripts/gen-mtls-certs.py ./certs
 # Run: docker compose -f docker-compose.split.yml up -d --build
+# Check: sh scripts/split-smoke.sh (its own project, volumes and secrets)
+# Every connection between services needs TLS and a certificate from the internal CA; a plain one
+# is refused. The `certs` service issues them into one volume per service, so a service sees only
+# its own key and never the CA's. It renews what is close to expiry on each `up`; restart the
+# services afterwards (docker compose -f docker-compose.split.yml restart).
+# S3 requests leave through the egress proxy too. Kafka destinations cannot, so they are refused here.
+# Kafka as the job queue (NFR-SCAL-02): set WEBHOOK_QUEUE_BACKEND=kafka and add --profile kafka.
+x-mtls: &mtls
+  WEBHOOK_MTLS_CA: /certs/ca.crt
+  WEBHOOK_MTLS_CERT: /certs/tls.crt
+  WEBHOOK_MTLS_KEY: /certs/tls.key
+
+x-owner: &owner_env  # asyncpg reads libpq's PGSSL* variables
+  WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:${WEBHOOK_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /certs/ca.crt
+  PGSSLCERT: /certs/tls.crt
+  PGSSLKEY: /certs/tls.key
+
 services:
+  certs:  # issues the internal CA and certificates, then exits; the others wait for it
+    build: ./backend
+    command: ["python", "/gen-mtls-certs.py", "/pki"]
+    user: "0:0"  # each key is handed to the user its service runs as
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    volumes:
+      - ./scripts/gen-mtls-certs.py:/gen-mtls-certs.py:ro
+      - pki_ca:/pki/ca
+      - pki_postgres:/pki/postgres
+      - pki_valkey:/pki/valkey
+      - pki_kafka:/pki/kafka
+      - pki_migrate:/pki/migrate
+      - pki_ingestion_api:/pki/ingestion-api
+      - pki_management_api:/pki/management-api
+      - pki_worker:/pki/worker
+      - pki_egress_proxy:/pki/egress-proxy
+      - pki_dashboard:/pki/dashboard
+      - pki_caddy:/pki/caddy
+
   postgres:
     image: postgres:16-alpine
     command:
@@ -10,11 +50,15 @@ services:
       - -c
       - ssl=on
       - -c
-      - ssl_cert_file=/certs/postgres.crt
+      - ssl_min_protocol_version=TLSv1.3
       - -c
-      - ssl_key_file=/certs/postgres.key
+      - ssl_cert_file=/certs/tls.crt
+      - -c
+      - ssl_key_file=/certs/tls.key
       - -c
       - ssl_ca_file=/certs/ca.crt
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-webhooks}
       POSTGRES_USER: webhook_bootstrap  # superuser, for init-roles.sh only (ADR-0032)
@@ -25,27 +69,73 @@ services:
     volumes:
       - pgdata_split:/var/lib/postgresql/data
       - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
-      - ./certs:/certs:ro
+      - ./infra/postgres/pg_hba.split.conf:/etc/postgresql/pg_hba.conf:ro
+      - pki_postgres:/certs:ro
     networks: [backend_net]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10
+    depends_on: &after_certs
+      certs:
+        condition: service_completed_successfully
 
   valkey:
     image: valkey/valkey:8-alpine
-    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb"]
+    # port 0: no plain listener; valkey asks every TLS client for a certificate by default
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
+              "--maxmemory-policy", "allkeys-lru",
+              "--port", "0", "--tls-port", "6379", "--tls-protocols", "TLSv1.3",
+              "--tls-cert-file", "/certs/tls.crt", "--tls-key-file", "/certs/tls.key",
+              "--tls-ca-cert-file", "/certs/ca.crt"]
     user: "999:1000"
+    volumes: ["pki_valkey:/certs:ro"]
     read_only: true
     cap_drop: [ALL]
     networks: [backend_net]
+    restart: unless-stopped
+    depends_on: *after_certs
+
+  kafka:  # NFR-SCAL-02: the job queue's pointers; clients need a certificate, as everywhere here
+    image: apache/kafka:3.9.0
+    profiles: ["kafka"]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      # not named SSL: the image's start script would then insist on a JKS key store
+      KAFKA_LISTENERS: "MTLS://0.0.0.0:29092,CONTROLLER://127.0.0.1:29093"
+      KAFKA_ADVERTISED_LISTENERS: "MTLS://kafka:29092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,MTLS:SSL"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@127.0.0.1:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "MTLS"
+      KAFKA_SSL_CLIENT_AUTH: "required"
+      KAFKA_SSL_ENABLED_PROTOCOLS: "TLSv1.3"
+      KAFKA_SSL_KEYSTORE_TYPE: "PEM"
+      KAFKA_SSL_KEYSTORE_LOCATION: "/certs/keystore.pem"
+      KAFKA_SSL_TRUSTSTORE_TYPE: "PEM"
+      KAFKA_SSL_TRUSTSTORE_LOCATION: "/certs/ca.crt"
+      KAFKA_NUM_PARTITIONS: "12"  # one worker at most reads a partition: room for 12 workers
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      KAFKA_HEAP_OPTS: "-Xmx384m -Xms256m"
+    volumes:
+      - kafkadata_split:/var/lib/kafka/data
+      - pki_kafka:/certs:ro
+    cap_drop: [ALL]
+    networks: [backend_net]
+    restart: unless-stopped
+    depends_on: *after_certs
 
   migrate:
     build: ./backend
     command: ["alembic", "upgrade", "head"]
-    environment:
-      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:${WEBHOOK_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+    environment: *owner_env
+    volumes: ["pki_migrate:/certs:ro"]
     read_only: true
     cap_drop: [ALL]
     networks: [backend_net]
@@ -53,81 +143,121 @@ services:
       postgres:
         condition: service_healthy
 
+  partitions:  # DB-19: no attempt can be recorded without the day's partition
+    build: ./backend
+    command: ["python", "-m", "webhooks.cli.admin", "maintain-partitions", "--interval", "3600"]
+    environment:
+      <<: *owner_env
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
+    volumes: ["pki_migrate:/certs:ro"]
+    read_only: true
+    cap_drop: [ALL]
+    networks: [backend_net]
+    restart: unless-stopped
+    depends_on: &after_migrate
+      migrate:
+        condition: service_completed_successfully
+
   ingestion-api:
     build: ./backend
-    command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000",
+              "--no-server-header", "--log-config", "config/logging.json",
+              "--ssl-certfile", "/certs/tls.crt", "--ssl-keyfile", "/certs/tls.key",
+              "--ssl-ca-certs", "/certs/ca.crt", "--ssl-cert-reqs", "2"]  # 2: client certificate required
     environment: &api_env
+      <<: *mtls
+      # uvicorn processes (CR-10): one is CPU-bound near 75 messages/s; each pools up to 10 connections
+      WEB_CONCURRENCY: ${WEBHOOK_API_PROCESSES:-4}
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics  # one /metrics for all processes
       WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app:${WEBHOOK_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
       WEBHOOK_CURSOR_KEY: ${WEBHOOK_CURSOR_KEY:?set WEBHOOK_CURSOR_KEY in .env}
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
       WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
-      WEBHOOK_VALKEY_URL: redis://valkey:6379/0
-      WEBHOOK_MTLS_CA: /certs/ca.crt
-      WEBHOOK_MTLS_CERT: /certs/ingestion-api.crt
-      WEBHOOK_MTLS_KEY: /certs/ingestion-api.key
+      WEBHOOK_QUEUE_BACKEND: ${WEBHOOK_QUEUE_BACKEND:-postgres}  # postgres | kafka (NFR-SCAL-02)
+      WEBHOOK_VALKEY_URL: rediss://valkey:6379/0?ssl_ca_certs=/certs/ca.crt&ssl_certfile=/certs/tls.crt&ssl_keyfile=/certs/tls.key
+      WEBHOOK_RATE_IP_PER_MIN: ${WEBHOOK_RATE_IP_PER_MIN:-600}  # FR-OPS-05
+      WEBHOOK_RATE_KEY_PER_MIN: ${WEBHOOK_RATE_KEY_PER_MIN:-1200}
+      WEBHOOK_RATE_AUTH_PER_MIN: ${WEBHOOK_RATE_AUTH_PER_MIN:-20}
+      WEBHOOK_RATE_INBOUND_PER_MIN: ${WEBHOOK_RATE_INBOUND_PER_MIN:-600}
+      FORWARDED_ALLOW_IPS: "*"  # only holders of an internal certificate connect; caddy sets X-Forwarded-For
     secrets: [master_key]
-    volumes:
-      - ./certs:/certs:ro
+    volumes: ["pki_ingestion_api:/certs:ro"]
     read_only: true
+    tmpfs: [/tmp/metrics]
     cap_drop: [ALL]
     networks: [backend_net]
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+    restart: unless-stopped
+    depends_on: *after_migrate
 
   management-api:
     build: ./backend
-    command: ["uvicorn", "webhooks.api.management_app:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "webhooks.api.management_app:app", "--host", "0.0.0.0", "--port", "8000",
+              "--no-server-header", "--log-config", "config/logging.json",
+              "--ssl-certfile", "/certs/tls.crt", "--ssl-keyfile", "/certs/tls.key",
+              "--ssl-ca-certs", "/certs/ca.crt", "--ssl-cert-reqs", "2"]
     environment:
       <<: *api_env
+      WEB_CONCURRENCY: 1  # not on the ingestion path
       WEBHOOK_PUBLIC_URL: ${WEBHOOK_PUBLIC_URL:-http://127.0.0.1:8000}
-      WEBHOOK_MTLS_CERT: /certs/management-api.crt
-      WEBHOOK_MTLS_KEY: /certs/management-api.key
+      WEBHOOK_EGRESS_PROXY_URL: https://egress-proxy:8444  # looks endpoint host names up (FR-END-02)
     secrets: [master_key]
-    volumes:
-      - ./certs:/certs:ro
+    volumes: ["pki_management_api:/certs:ro"]
     read_only: true
+    tmpfs: [/tmp/metrics]
     cap_drop: [ALL]
     networks: [backend_net]
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+    restart: unless-stopped
+    depends_on: *after_migrate
 
   egress-proxy:
     build: ./backend
     command: ["python", "-m", "webhooks.egress.main"]
     environment:
+      <<: *mtls
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
       WEBHOOK_EGRESS_PORT: "8444"
-      WEBHOOK_MTLS_CA: /certs/ca.crt
-      WEBHOOK_MTLS_CERT: /certs/egress-proxy.crt
-      WEBHOOK_MTLS_KEY: /certs/egress-proxy.key
-    volumes:
-      - ./certs:/certs:ro
+    volumes: ["pki_egress_proxy:/certs:ro"]
     read_only: true
     cap_drop: [ALL]
     networks: [backend_net, egress_net]
+    restart: unless-stopped
+    depends_on: *after_certs
 
   worker:
     build: ./backend
     command: ["python", "-m", "webhooks.worker.main"]
     environment:
+      <<: *mtls
       WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker:${WEBHOOK_WORKER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
       WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
       WEBHOOK_EGRESS_PROXY_URL: https://egress-proxy:8444
       WEBHOOK_REQUIRE_EGRESS_PROXY: "true"
-      WEBHOOK_MTLS_CA: /certs/ca.crt
-      WEBHOOK_MTLS_CERT: /certs/worker.crt
-      WEBHOOK_MTLS_KEY: /certs/worker.key
+      WEBHOOK_QUEUE_BACKEND: ${WEBHOOK_QUEUE_BACKEND:-postgres}
+      WEBHOOK_KAFKA_BROKERS: kafka:29092
+      WEBHOOK_ARCHIVE_S3_URL: ${WEBHOOK_ARCHIVE_S3_URL:-}  # FR-OPS-09, through the egress proxy
+      WEBHOOK_ARCHIVE_S3_BUCKET: ${WEBHOOK_ARCHIVE_S3_BUCKET:-webhook-archives}
+      WEBHOOK_ARCHIVE_S3_REGION: ${WEBHOOK_ARCHIVE_S3_REGION:-us-east-1}
+      WEBHOOK_ARCHIVE_S3_ACCESS_KEY: ${WEBHOOK_ARCHIVE_S3_ACCESS_KEY:-}
+      WEBHOOK_ARCHIVE_S3_SECRET_KEY: ${WEBHOOK_ARCHIVE_S3_SECRET_KEY:-}
+      WEBHOOK_ARCHIVE_S3_PREFIX: ${WEBHOOK_ARCHIVE_S3_PREFIX:-archives}
     secrets: [master_key]
-    volumes:
-      - ./certs:/certs:ro
+    volumes: ["pki_worker:/certs:ro"]
     read_only: true
     cap_drop: [ALL]
     networks: [backend_net]
+    restart: unless-stopped
+    stop_grace_period: 30s  # NFR-REL-04: sends in flight get 25 s after SIGTERM
+    healthcheck:  # /readyz on port 8001: PostgreSQL and the key provider (FR-OPS-03)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -137,25 +267,46 @@ services:
   dashboard:
     build: ./dashboard
     environment:
-      API_URL: http://management-api:8000
+      HOSTNAME: 127.0.0.1  # plain HTTP on loopback only: dashboard-mtls is the way in and out
+      API_URL: http://127.0.0.1:8081
     read_only: true
     cap_drop: [ALL]
     tmpfs: [/tmp]
     networks: [backend_net]
-    depends_on: [management-api]
+    restart: unless-stopped
+
+  dashboard-mtls:  # in the dashboard's network namespace: serves dashboard:3443
+    image: caddy:2.11-alpine
+    user: "1000:1000"
+    network_mode: "service:dashboard"
+    volumes:
+      - ./infra/caddy/Caddyfile.dashboard-mtls:/etc/caddy/Caddyfile:ro
+      - pki_dashboard:/certs:ro
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: ["/data:uid=1000,gid=1000", "/config:uid=1000,gid=1000"]
+    restart: unless-stopped
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      dashboard:
+        condition: service_started
+        restart: true  # a recreated dashboard has a new network namespace
 
   caddy:
     image: caddy:2.11-alpine
     user: "1000:1000"
     ports:
-      - "127.0.0.1:8000:8080"
+      - "127.0.0.1:${WEBHOOK_HTTP_PORT:-8000}:8080"
     volumes:
       - ./infra/caddy/Caddyfile.split:/etc/caddy/Caddyfile:ro
+      - pki_caddy:/certs:ro
     read_only: true
     cap_drop: [ALL]
     tmpfs: ["/data:uid=1000,gid=1000", "/config:uid=1000,gid=1000"]
     networks: [backend_net, egress_net]
-    depends_on: [ingestion-api, management-api, dashboard]
+    restart: unless-stopped
+    depends_on: [ingestion-api, management-api, dashboard-mtls]
 
 secrets:
   master_key:
@@ -168,3 +319,15 @@ networks:
 
 volumes:
   pgdata_split:
+  pki_ca:  # the CA's private key: mounted by `certs` only
+  pki_postgres:
+  pki_valkey:
+  pki_kafka:
+  kafkadata_split:
+  pki_migrate:
+  pki_ingestion_api:
+  pki_management_api:
+  pki_worker:
+  pki_egress_proxy:
+  pki_dashboard:
+  pki_caddy:

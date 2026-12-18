@@ -54,9 +54,16 @@ def _refuse(code: str, message: str) -> UrlNotAllowedError:
 
 
 class SsrfGuard:
-    def __init__(self, *, allow_http: bool, resolve: Resolver = system_resolver) -> None:
+    def __init__(
+        self,
+        *,
+        allow_http: bool,
+        resolve: Resolver = system_resolver,
+        allow_private: bool = False,  # only for a URL the operator set, never a tenant's
+    ) -> None:
         self._allow_http = allow_http
         self._resolve = resolve
+        self._allow_private = allow_private
 
     async def check(self, url: str) -> list[str]:
         """The public addresses of the URL's host; the worker connects to one of them."""
@@ -71,7 +78,7 @@ class SsrfGuard:
             addresses = [ipaddress.ip_address(a.split("%")[0]) for a in found]  # drop zone IDs
             if not addresses:
                 raise _refuse("unresolvable", "The host name does not resolve.")
-        if not all(is_public(a) for a in addresses):
+        if not self._allow_private and not all(is_public(a) for a in addresses):
             raise _refuse("private_address", "The host resolves to a non-public address.")
         return [str(a) for a in addresses]
 

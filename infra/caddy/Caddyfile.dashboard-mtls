@@ -1,0 +1,36 @@
+# mTLS sidecar of the split stack's dashboard (NFR-SEC-08). It shares the dashboard's network
+# namespace: Node's fetch cannot present a client certificate, so the dashboard speaks plain HTTP
+# on loopback only and everything that leaves or enters the container goes through here.
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# front proxy -> dashboard
+https://:3443 {
+	tls /certs/tls.crt /certs/tls.key {
+		protocols tls1.3
+		client_auth {
+			mode require_and_verify
+			trust_pool file /certs/ca.crt
+		}
+	}
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# dashboard -> management API
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	reverse_proxy https://management-api:8000 {
+		header_up X-Forwarded-For {client_ip}
+		transport http {
+			tls_client_auth /certs/tls.crt /certs/tls.key
+			tls_trust_pool file /certs/ca.crt
+		}
+	}
+}

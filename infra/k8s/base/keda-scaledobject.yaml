@@ -1,9 +1,12 @@
-# NFR-SCAL-04: KEDA ScaledObject scaling workers from 1..10 on PostgreSQL queue depth.
+# NFR-SCAL-04: workers scale from 1 to 10 on the number of jobs due now, about one per 25.
+# webhook_scaler may call lookup.due_job_count and nothing else (migration 0021): a count on
+# delivery_jobs itself is always 0 here, because row-level security hides every tenant's jobs.
+# The egress proxy follows the same number: one proxy for 10 workers (about 1000 sends at once)
+# ran out of memory.
 apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
   name: postgres-queue-auth
-  namespace: webhook-platform
 spec:
   secretTargetRef:
     - parameter: connection
@@ -14,7 +17,6 @@ apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
   name: worker-queue-scaler
-  namespace: webhook-platform
 spec:
   scaleTargetRef:
     name: worker
@@ -26,8 +28,25 @@ spec:
     - type: postgresql
       metadata:
         targetQueryValue: "25"
-        query: >
-          SELECT count(*)::int FROM delivery_jobs
-          WHERE status IN ('pending', 'retrying') AND next_attempt_at <= now()
+        query: SELECT lookup.due_job_count(250)  # 10 replicas x 25: more changes nothing
+      authenticationRef:
+        name: postgres-queue-auth
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: egress-proxy-scaler
+spec:
+  scaleTargetRef:
+    name: egress-proxy
+  pollingInterval: 10
+  cooldownPeriod: 30
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  triggers:
+    - type: postgresql
+      metadata:
+        targetQueryValue: "63"  # 250 / 63: 4 replicas at full scale
+        query: SELECT lookup.due_job_count(250)
       authenticationRef:
         name: postgres-queue-auth

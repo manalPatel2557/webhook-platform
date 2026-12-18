@@ -141,7 +141,8 @@ async def _fetch_archive(tenant_id: str, day_str: str, out_path: str | None) -> 
         print("WEBHOOK_ARCHIVE_S3_URL is required", file=sys.stderr)
         return 2
     day = date.fromisoformat(day_str)
-    guard = SsrfGuard(allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true")
+    dev_mode = os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"
+    guard = SsrfGuard(allow_http=dev_mode or cfg.allow_private, allow_private=cfg.allow_private)
     addr = (await guard.check(cfg.endpoint_url))[0]
     key = archive_object_key(cfg.prefix, tenant_id, day)
     blob = await HttpxObjectStorage().get_object(

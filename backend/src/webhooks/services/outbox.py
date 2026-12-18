@@ -1,7 +1,8 @@
 """Outbox relay service for NFR-SCAL-02 Kafka queue mode.
 
 Reads unpublished rows from `job_outbox` in short per-tenant transactions, publishes to Kafka
-with NO transaction open (FR-DEL-14), and marks rows `published_at = now()`.
+with NO transaction open (FR-DEL-14), and deletes the published rows. One worker relays at a time:
+a crash between publish and delete sends a pointer twice, which the fenced claim ignores.
 """
 
 import logging
@@ -18,6 +19,10 @@ class OutboxRelay:
         self._broker = broker
 
     async def run_once(self) -> int:
+        async with self._uow.advisory_lock("webhooks:outbox") as acquired:
+            return await self._relay() if acquired else 0
+
+    async def _relay(self) -> int:
         async with self._uow.begin() as repos:
             tenants = await repos.outbox.pending_tenants(100)
         published = 0

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from webhooks.core.errors import TransientDatabaseError
 from webhooks.db.repositories.api_keys import SqlApiKeyRepository
@@ -61,6 +61,15 @@ class SqlRepositories:
         self.passkeys = SqlPasskeyRepository(conn)
         self.usage = SqlUsageRepository(conn)
         self.inbound = SqlInboundSourceRepository(conn)
+
+
+def pooled_engine(url: str, connect_args: dict[str, object]) -> AsyncEngine:
+    """The engine of one API or worker process: at most 10 connections, all of them kept.
+
+    SQLAlchemy's default keeps 5 and closes the other 10 after each use, so under load most
+    requests paid for a new connection and its TLS handshake (NFR-PERF-05).
+    """
+    return create_async_engine(url, connect_args=connect_args, pool_size=10, max_overflow=0)
 
 
 # deadlock_detected, lock_not_available (lock_timeout): C.5.6 retries the transaction

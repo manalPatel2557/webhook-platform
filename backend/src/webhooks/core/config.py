@@ -26,16 +26,21 @@ def _bool(v: str) -> bool:
 
 
 RULES: dict[str, tuple[Callable[[str], bool], str]] = {
+    "WEBHOOK_ARCHIVE_S3_ALLOW_PRIVATE": (_bool, "true or false"),
+    "WEBHOOK_ARCHIVE_S3_URL": (_prefix("http://", "https://"), "an http(s):// URL"),
     "WEBHOOK_APP_DATABASE_URL": (_prefix("postgresql"), "a postgresql+asyncpg:// URL"),
     "WEBHOOK_WORKER_DATABASE_URL": (_prefix("postgresql"), "a postgresql+asyncpg:// URL"),
     "WEBHOOK_OWNER_DATABASE_URL": (_prefix("postgresql"), "a postgresql+asyncpg:// URL"),
     "WEBHOOK_CURSOR_KEY": (lambda v: len(v) >= 32, "at least 32 characters"),
     "WEBHOOK_DEV_MODE": (_bool, "true or false"),
+    "WEBHOOK_EGRESS_PROXY_URL": (_prefix("http://", "https://"), "an http(s):// URL"),
+    "WEBHOOK_KAFKA_DESTINATIONS": (_bool, "true or false"),
     "WEBHOOK_KEY_PROVIDER": (lambda v: v in ("local", "openbao"), "local or openbao"),
     "WEBHOOK_MASTER_KEY_FILE": (_file, "an existing file"),
     "WEBHOOK_OPENBAO_URL": (_prefix("http://", "https://"), "an http(s):// URL"),
     "WEBHOOK_OPENBAO_TOKEN_FILE": (_file, "an existing file"),
     "WEBHOOK_PUBLIC_URL": (_prefix("http://", "https://"), "an http(s):// URL"),
+    "WEBHOOK_QUEUE_BACKEND": (lambda v: v in ("postgres", "kafka"), "postgres or kafka"),
     "WEBHOOK_RETENTION_DAYS": (_int(1, 90), "a whole number 1-90"),
     "WEBHOOK_RETRY_CLASSES_FILE": (_file, "an existing file"),
     "WEBHOOK_SMTP_PORT": (_int(1, 65535), "a port number"),
@@ -66,6 +71,11 @@ def problems(required: list[str], env: Mapping[str, str] | None = None) -> list[
         value = env.get(name)
         if value and not valid(value):
             found.append(f"{name} must be {expected}")
+    if env.get("WEBHOOK_EGRESS_PROXY_URL") and env.get("WEBHOOK_KAFKA_DESTINATIONS") == "true":
+        found.append(
+            "WEBHOOK_KAFKA_DESTINATIONS must be false with WEBHOOK_EGRESS_PROXY_URL:"
+            " Kafka records cannot pass through the egress proxy"
+        )
     return found
 
 

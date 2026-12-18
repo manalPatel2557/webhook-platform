@@ -50,7 +50,7 @@ services:
       WEBHOOK_CURSOR_KEY: ${WEBHOOK_CURSOR_KEY:?set WEBHOOK_CURSOR_KEY in .env}
       WEBHOOK_DEV_MODE: ${WEBHOOK_DEV_MODE:-false}
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
-      # uvicorn processes (CR-10); each pools up to 15 connections, PostgreSQL allows 100
+      # uvicorn processes (CR-10); each pools up to 10 connections, PostgreSQL allows 100
       WEB_CONCURRENCY: ${WEBHOOK_API_PROCESSES:-4}
       WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
       WEBHOOK_OPENBAO_URL: ${WEBHOOK_OPENBAO_URL:-http://openbao:8200}
@@ -60,6 +60,10 @@ services:
       WEBHOOK_OTEL_ENDPOINT: ${WEBHOOK_OTEL_ENDPOINT:-}  # FR-OPS-08 (e.g. http://otel-collector:4318/v1/traces)
       WEBHOOK_QUEUE_BACKEND: ${WEBHOOK_QUEUE_BACKEND:-postgres}  # postgres | kafka (NFR-SCAL-02)
       WEBHOOK_KAFKA_DESTINATIONS: ${WEBHOOK_KAFKA_DESTINATIONS:-false}  # trusted tenants only (FR-DST-01)
+      WEBHOOK_RATE_IP_PER_MIN: ${WEBHOOK_RATE_IP_PER_MIN:-600}  # FR-OPS-05
+      WEBHOOK_RATE_KEY_PER_MIN: ${WEBHOOK_RATE_KEY_PER_MIN:-1200}
+      WEBHOOK_RATE_AUTH_PER_MIN: ${WEBHOOK_RATE_AUTH_PER_MIN:-20}
+      WEBHOOK_RATE_INBOUND_PER_MIN: ${WEBHOOK_RATE_INBOUND_PER_MIN:-600}
       FORWARDED_ALLOW_IPS: "*"   # only caddy reaches the api; it sets X-Forwarded-For
       PROMETHEUS_MULTIPROC_DIR: /tmp/metrics             # one /metrics for all processes
     secrets:
@@ -178,7 +182,20 @@ services:
   seaweedfs:  # FR-DST-02, FR-OPS-09: Apache-2.0 S3-compatible object storage (127.0.0.1:8333)
     image: chrislusf/seaweedfs:3.85
     profiles: ["storage"]
-    command: ["server", "-s3", "-s3.port=8333", "-dir=/data", "-ip.bind=0.0.0.0"]
+    environment:  # the same key pair the worker signs with; without one the store does not start
+      S3_ACCESS_KEY: ${WEBHOOK_ARCHIVE_S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${WEBHOOK_ARCHIVE_S3_SECRET_KEY:-}
+      S3_BUCKET: ${WEBHOOK_ARCHIVE_S3_BUCKET:-webhook-archives}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        : "$${S3_ACCESS_KEY:?set WEBHOOK_ARCHIVE_S3_ACCESS_KEY in .env}" "$${S3_SECRET_KEY:?set WEBHOOK_ARCHIVE_S3_SECRET_KEY in .env}"
+        umask 077
+        printf '{"identities":[{"name":"archive","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read:%s","Write:%s","List:%s"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" "$$S3_BUCKET" "$$S3_BUCKET" "$$S3_BUCKET" >/tmp/s3.json
+        (until echo "s3.bucket.list" | weed shell 2>/dev/null | grep -q "^ *$$S3_BUCKET\b" ||
+               echo "s3.bucket.create -name $$S3_BUCKET" | weed shell >/dev/null 2>&1; do sleep 2; done) &
+        exec weed server -s3 -s3.port=8333 -s3.config=/tmp/s3.json -dir=/data -ip.bind=0.0.0.0
     ports:
       - "127.0.0.1:8333:8333"
     volumes:
@@ -193,15 +210,17 @@ services:
     environment:
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: "broker,controller"
-      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,HOST://0.0.0.0:9092"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:29092,CONTROLLER://127.0.0.1:29093,HOST://0.0.0.0:9092"
       KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,HOST://127.0.0.1:9092"
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT"
-      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@127.0.0.1:29093"
       KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
       KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_NUM_PARTITIONS: "12"  # one worker at most reads a partition: room for 12 workers
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"  # the default is under /tmp, outside the volume
       KAFKA_HEAP_OPTS: "-Xmx384m -Xms256m"
     volumes:
       - kafkadata:/var/lib/kafka/data
@@ -234,6 +253,9 @@ services:
       WEBHOOK_SMTP_PORT: ${WEBHOOK_SMTP_PORT:-1025}
       WEBHOOK_SMTP_STARTTLS: ${WEBHOOK_SMTP_STARTTLS:-false}
       WEBHOOK_SMTP_FROM: ${WEBHOOK_SMTP_FROM:-webhooks@localhost}
+      WEBHOOK_SMTP_USER: ${WEBHOOK_SMTP_USER:-}
+      WEBHOOK_SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      WEBHOOK_RETRY_CLASSES_FILE: ${WEBHOOK_RETRY_CLASSES_FILE:-config/retry_classes.toml}
       WEBHOOK_OTEL_ENDPOINT: ${WEBHOOK_OTEL_ENDPOINT:-}
       WEBHOOK_ARCHIVE_S3_URL: ${WEBHOOK_ARCHIVE_S3_URL:-}
       WEBHOOK_ARCHIVE_S3_BUCKET: ${WEBHOOK_ARCHIVE_S3_BUCKET:-webhook-archives}
@@ -241,12 +263,14 @@ services:
       WEBHOOK_ARCHIVE_S3_ACCESS_KEY: ${WEBHOOK_ARCHIVE_S3_ACCESS_KEY:-}
       WEBHOOK_ARCHIVE_S3_SECRET_KEY: ${WEBHOOK_ARCHIVE_S3_SECRET_KEY:-}
       WEBHOOK_ARCHIVE_S3_PREFIX: ${WEBHOOK_ARCHIVE_S3_PREFIX:-archives}
+      WEBHOOK_ARCHIVE_S3_ALLOW_PRIVATE: ${WEBHOOK_ARCHIVE_S3_ALLOW_PRIVATE:-false}  # true for the seaweedfs below
       WEBHOOK_QUEUE_BACKEND: ${WEBHOOK_QUEUE_BACKEND:-postgres}
       WEBHOOK_KAFKA_DESTINATIONS: ${WEBHOOK_KAFKA_DESTINATIONS:-false}  # trusted tenants only (FR-DST-01)
       WEBHOOK_KAFKA_BROKERS: ${WEBHOOK_KAFKA_BROKERS:-kafka:29092}
     secrets:
       - master_key
       - openbao_token
+      - smtp_password
     read_only: true
     cap_drop: [ALL]
     restart: unless-stopped
@@ -315,6 +339,8 @@ secrets:
     file: ${WEBHOOK_MASTER_KEY_FILE:?set WEBHOOK_MASTER_KEY_FILE in .env}
   openbao_token:  # read only when WEBHOOK_KEY_PROVIDER=openbao; any file will do otherwise
     file: ${WEBHOOK_OPENBAO_TOKEN_FILE:-./.env.example}
+  smtp_password:  # read only when WEBHOOK_SMTP_USER is set; any file will do otherwise
+    file: ${WEBHOOK_SMTP_PASSWORD_FILE:-./.env.example}
 
 volumes:
   pgdata:

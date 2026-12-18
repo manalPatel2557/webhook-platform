@@ -24,6 +24,14 @@ def test_a_valid_configuration_has_no_problems() -> None:
     assert problems(["WEBHOOK_APP_DATABASE_URL"], env) == []
 
 
+def test_kafka_destinations_are_refused_behind_the_egress_proxy() -> None:
+    """NFR-SEC-07: they would need a direct route out, which such a worker does not have."""
+    env = {"WEBHOOK_EGRESS_PROXY_URL": "https://egress-proxy:8444"}
+    assert problems([], env) == []
+    [problem] = problems([], {**env, "WEBHOOK_KAFKA_DESTINATIONS": "true"})
+    assert problem.startswith("WEBHOOK_KAFKA_DESTINATIONS must be false")
+
+
 def test_the_key_provider_decides_which_settings_are_required() -> None:
     assert key_settings({}) == ["WEBHOOK_MASTER_KEY_FILE"]
     assert key_settings({"WEBHOOK_KEY_PROVIDER": "openbao"}) == [

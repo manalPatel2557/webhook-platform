@@ -2,6 +2,8 @@ name: CI
 
 # fast: everything that needs no database, so most mistakes fail in a minute or two.
 # integration: real PostgreSQL 16, the whole suite and the coverage gate; runs only after fast.
+# stacks: the split mTLS stack; Kafka, Valkey and S3 with outages; post-quantum TLS; a script each.
+# manifests: the Kubernetes manifests build and the OpenTofu configuration is valid.
 # dashboard: TypeScript check, unit tests, npm audit and production build of the dashboard.
 # ci-ok: single aggregate status check for branch protection when path filters skip unchanged areas.
 on:
@@ -30,8 +32,10 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
-              - 'infra/postgres/**'
-              - 'tools/chaos-receiver/**'
+              - 'infra/**'  # the unit tests read the manifests, Compose files and scripts too
+              - 'scripts/**'
+              - 'tools/**'
+              - 'docker-compose*.yml'
               - '.github/workflows/ci.yml'
             dashboard:
               - 'dashboard/**'
@@ -147,6 +151,35 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  stacks:
+    needs: fast
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [split-smoke, live-infra, pq-smoke]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Run scripts/${{ matrix.script }}.sh
+        run: sh scripts/${{ matrix.script }}.sh
+
+  manifests:  # needs no cluster; scripts/k8s-smoke.sh checks a live one
+    needs: fast
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Kubernetes manifests build
+        run: kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/base >/dev/null
+      - name: OpenTofu format and validation
+        run: |
+          tofu() {
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/infra/terraform:/t" -w /t \
+              ghcr.io/opentofu/opentofu:1.9.0 "$@"
+          }
+          tofu fmt -check
+          tofu init -backend=false -input=false -lockfile=readonly
+          tofu validate
+
   dashboard:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.dashboard == 'true'
@@ -171,13 +204,14 @@ jobs:
         run: npm run build
 
   ci-ok:
-    needs: [changes, fast, integration, dashboard]
+    needs: [changes, fast, integration, stacks, manifests, dashboard]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Aggregate CI results
         run: |
-          for r in "${{ needs.changes.result }}" "${{ needs.fast.result }}" "${{ needs.integration.result }}" "${{ needs.dashboard.result }}"; do
+          for r in "${{ needs.changes.result }}" "${{ needs.fast.result }}" "${{ needs.integration.result }}" \
+            "${{ needs.stacks.result }}" "${{ needs.manifests.result }}" "${{ needs.dashboard.result }}"; do
             if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
               echo "CI failed: job result=$r"
               exit 1

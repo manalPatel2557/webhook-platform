@@ -1,0 +1,7 @@
+# The failing receiver of compose.run4.yml for the split stack (noisy-neighbour scenario).
+services:
+  failing-receiver:
+    image: caddy:2.11-alpine
+    command: ["caddy", "respond", "--listen", ":9000", "--status", "500", "fail"]
+    networks:
+      bench: {ipv4_address: 203.0.114.11}

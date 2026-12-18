@@ -75,6 +75,15 @@ jobs:
           image --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
           ${{ matrix.name }}:scan
 
+  trivy-config:  # Dockerfiles, Kubernetes manifests and OpenTofu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Trivy
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" aquasec/trivy:0.77.0
+          config --quiet --exit-code 1 --severity HIGH,CRITICAL /repo
+
   gitleaks:  # whole history; known test fixtures are listed in .gitleaksignore
     runs-on: ubuntu-latest
     steps:
@@ -86,7 +95,9 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1
           git /repo --no-banner --redact
 
-  zap:  # NFR-SEC-12: OWASP ZAP dynamic API scan against openapi.json; fails on high findings
+  # NFR-SEC-12: OWASP ZAP dynamic API scan against openapi.json, signed in as a tenant owner (without
+  # a session almost every route only answers 401); fails on high findings
+  zap:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -133,6 +144,9 @@ jobs:
           WEBHOOK_DEV_MODE: "false"
           WEBHOOK_KEY_PROVIDER: local
           WEBHOOK_PUBLIC_URL: http://127.0.0.1:8000
+          WEBHOOK_RATE_IP_PER_MIN: "1000000"  # or the scanner is sent 429s instead of answers
+          WEBHOOK_RATE_KEY_PER_MIN: "1000000"
+          WEBHOOK_RATE_AUTH_PER_MIN: "1000000"
         run: |
           python -c "import os, base64; open('/tmp/zap_master.key', 'w').write(base64.b64encode(os.urandom(32)).decode())"
           export WEBHOOK_MASTER_KEY_FILE=/tmp/zap_master.key
@@ -144,14 +158,28 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8000/readyz
+          post() { curl -sSf "http://127.0.0.1:8000$1" -H 'content-type: application/json' "${@:3}" -d "$2"; }
+          LOGIN='{"email":"zap@example.com","password":"zap-throwaway-password"}'
+          post /v1/auth/register "$(jq -c '. + {tenant_name: "ZAP"}' <<<"$LOGIN")" >/dev/null
+          SESSION=$(post /v1/auth/login "$LOGIN")
+          TOKEN=$(jq -er .session_token <<<"$SESSION")
+          TENANT=$(jq -er 'first(.. | .tenant_id? // empty)' <<<"$SESSION")
+          APP=$(post /v1/apps '{"name":"ZAP"}' -H "authorization: Bearer $TOKEN" -H "x-tenant-id: $TENANT" | jq -er .id)
           mkdir -p zap-out
-          chmod 777 zap-out
-          cp backend/openapi.json zap-out/openapi.json
+          # the scan must not end its own session or delete its tenant; {app} is one that exists
+          jq --arg app "$APP" 'del(.paths["/v1/auth/logout"], .paths["/v1/tenant"].delete)
+            | (.paths[][] | .parameters[]? | select(.name == "app")) += {example: $app}' \
+            backend/openapi.json >zap-out/openapi.json
+          sudo chown -R 1000:1000 zap-out  # the zap user of the image writes its reports here
+          header() { echo "-config replacer.full_list($1).description=h$1 -config replacer.full_list($1).enabled=true" \
+            "-config replacer.full_list($1).matchtype=REQ_HEADER -config replacer.full_list($1).matchstr=$2" \
+            "-config replacer.full_list($1).regex=false -config replacer.full_list($1).replacement='$3'"; }  # ZAP splits this as a shell does
           set +e
           docker run --rm --network host -v "$PWD/zap-out:/zap/wrk:rw" \
-            ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py \
+            ghcr.io/zaproxy/zaproxy:2.16.1 zap-api-scan.py \
             -t openapi.json -f openapi -O http://127.0.0.1:8000 \
-            -J zap-report.json -r zap-report.html
+            -J zap-report.json -r zap-report.html \
+            -z "$(header 0 authorization "Bearer $TOKEN") $(header 1 x-tenant-id "$TENANT")"
           ZAP_EXIT=$?
           set -e
           test "$ZAP_EXIT" -eq 0 -o "$ZAP_EXIT" -eq 2

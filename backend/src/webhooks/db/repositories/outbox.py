@@ -32,12 +32,13 @@ class SqlOutboxRepository:
         ]
 
     async def mark_published(self, seqs: list[int]) -> None:
+        """Published rows have no further use, and kept ones slow every later job deletion."""
         if not seqs:
             return
         await self._conn.execute(
             text(
-                "UPDATE job_outbox SET published_at = now()"
-                " WHERE seq = ANY(CAST(:seqs AS bigint[])) AND published_at IS NULL"
+                "DELETE FROM job_outbox WHERE tenant_id = current_setting('app.tenant_id')"
+                " AND seq = ANY(CAST(:seqs AS bigint[]))"
             ),
             {"seqs": seqs},
         )

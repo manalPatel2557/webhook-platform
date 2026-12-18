@@ -259,3 +259,49 @@ dashboard) ends every session and unused link of the application at once.
   one line per missing or invalid `WEBHOOK_*` setting; values are never printed.
 - **Passkeys (FR-AUTH-02):** need `WEBHOOK_PUBLIC_URL` to be the address users open the
   dashboard at (its host name is the WebAuthn RP ID; browsers allow `localhost` without HTTPS).
+
+## 7. Split stack (ADR-0029, ADR-0033)
+
+`docker compose -f docker-compose.split.yml up -d --build` runs the APIs, worker and egress proxy
+as separate services, with mutual TLS between all of them. It reads the same `.env`.
+
+- **Certificates:** the `certs` service issues them into volumes on the first `up`. There is
+  nothing to create by hand, and a `certs/` folder from an earlier version is no longer read.
+- **Renewal:** certificates last a year. Any `up` in the last 30 days replaces them; then run
+  `docker compose -f docker-compose.split.yml restart`, because services read them at start.
+- **New CA** (a leaked key): stop the stack with `down` (without `-v`, which would delete the
+  database too), remove the volumes whose names contain `pki_` with `docker volume rm`, and start again.
+- **Check:** `sh scripts/split-smoke.sh` tests a throwaway copy on port 18000 and removes it.
+- **S3:** destinations and the archive work; the worker signs and the egress proxy sends (ADR-0035).
+- **Kafka as the job queue:** set `WEBHOOK_QUEUE_BACKEND=kafka` and add `--profile kafka`.
+- **Not supported here:** Kafka destinations (refused at start), failure notices by email, tracing,
+  OpenBao and the backup service. Back this stack's database up yourself.
+
+## 8. Kafka, S3 archive and post-quantum TLS (ADR-0035)
+
+- **Kafka queue:** `WEBHOOK_QUEUE_BACKEND=kafka` with `--profile kafka`. If Kafka is away, jobs stay in
+  `job_outbox` and the worker delivers from PostgreSQL; pointers are published when it is back.
+- **S3 archive (FR-OPS-09):** set `WEBHOOK_ARCHIVE_S3_*`. Messages past retention are deleted only once
+  the store has their archive. A store with a private address needs
+  `WEBHOOK_ARCHIVE_S3_ALLOW_PRIVATE=true`; where internal certificates are set, a private HTTPS
+  store needs one from the same CA.
+- **Post-quantum TLS:** `--profile pq-tls` serves `https://127.0.0.1:8443` with a certificate of
+  Caddy's own CA, so clients warn until they trust it.
+- **Checks:** `sh scripts/live-infra.sh` and `sh scripts/pq-smoke.sh`, each on throwaway containers.
+
+## 9. Kubernetes (ADR-0030, ADR-0034)
+
+`sh scripts/k8s-up.sh` (or `scripts/k8s-up.ps1`) goes from nothing to a running k3d cluster, and
+deploys the current checkout when run again. It needs docker, k3d, kubectl and OpenTofu, uses its
+own kubeconfig file and leaves your current context alone.
+
+- **Keep `infra/terraform/terraform.tfstate` like the master key.** It holds every password, the
+  master key and the CA's key. If it is lost, the next run makes new ones and the stored signing
+  secrets cannot be opened.
+- **Restoring a backup made under another master key:** set `TF_VAR_master_key` to it first.
+- **Certificates** last a year; a run in the last 30 days renews them and restarts the application
+  pods. Restart `postgres` and `valkey` yourself then: `kubectl -n webhook-platform rollout restart
+  statefulset/postgres deployment/valkey`.
+- **Not in the cluster:** backups, email, tracing, Prometheus, Kafka and S3.
+- **Check:** `KUBECONFIG=... sh scripts/k8s-smoke.sh`, on a test cluster only: it adds a tenant and
+  30,000 jobs.

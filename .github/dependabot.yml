@@ -26,6 +26,10 @@ updates:
     ignore:  # stay on Node 22 (the engines field and the CI container)
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: gomod  # the Go contract verifiers
+    directories: [/backend/tests/contract, /backend/tests/contract/mldsa65]
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:

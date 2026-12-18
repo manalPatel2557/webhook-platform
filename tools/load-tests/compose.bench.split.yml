@@ -1,0 +1,18 @@
+# The receiver of compose.bench.yml for the split stack; read the warnings there first. Only the
+# egress proxy and the receiver are on the bridge. Use with docker-compose.split.yml.
+services:
+  receiver:
+    image: caddy:2.11-alpine
+    command: ["caddy", "respond", "--listen", ":9000", "ok"]
+    networks:
+      bench:
+        ipv4_address: 203.0.114.10
+
+  egress-proxy:
+    networks: [backend_net, egress_net, bench]
+
+networks:
+  bench:
+    ipam:
+      config:
+        - subnet: 203.0.114.0/24

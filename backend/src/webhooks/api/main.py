@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from webhooks.api import errors, middleware
 from webhooks.api.pagination import Cursors
@@ -36,11 +35,12 @@ from webhooks.api.routes.v1 import (
 from webhooks.api.schemas.common import ErrorOut
 from webhooks.core import config
 from webhooks.core.clock import Clock, SystemClock
-from webhooks.db.session import SqlUnitOfWork
+from webhooks.db.session import SqlUnitOfWork, pooled_engine
 from webhooks.integrations.valkey import ValkeyRateLimiter
 from webhooks.observability.tracing import tracer_from_env
 from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
+from webhooks.security.http_transport import EgressResolver
 from webhooks.security.inbound import HmacInboundVerifier
 from webhooks.security.mtls import client_ssl_from_env
 from webhooks.security.passwords import Argon2PasswordHasher
@@ -80,10 +80,8 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config.check(["WEBHOOK_APP_DATABASE_URL", "WEBHOOK_CURSOR_KEY", *config.key_settings()])
         internal_ssl = client_ssl_from_env()
-        connect_args = {"ssl": internal_ssl} if internal_ssl is not None else {}
-        engine = create_async_engine(
-            os.environ["WEBHOOK_APP_DATABASE_URL"], connect_args=connect_args
-        )
+        connect_args: dict[str, object] = {} if internal_ssl is None else {"ssl": internal_ssl}
+        engine = pooled_engine(os.environ["WEBHOOK_APP_DATABASE_URL"], connect_args)
         uow, now = SqlUnitOfWork(engine), clock or SystemClock()
         public_url = os.environ.get("WEBHOOK_PUBLIC_URL")  # passkeys need it (FR-AUTH-02)
         passkeys = WebAuthnPasskeys(public_url) if public_url else None
@@ -93,7 +91,9 @@ def create_app(
         app.state.applications = ApplicationService(uow, now)
         app.state.event_types = EventTypeService(uow, now)
         dev_mode = os.environ.get("WEBHOOK_DEV_MODE", "false") == "true"  # FR-END-10
-        guard = SsrfGuard(allow_http=dev_mode, resolve=resolve)
+        egress_url = os.environ.get("WEBHOOK_EGRESS_PROXY_URL")  # set where DNS is out of reach
+        names = EgressResolver(egress_url, internal_ssl) if egress_url else resolve
+        guard = SsrfGuard(allow_http=dev_mode, resolve=names)
         # fails closed: no key file, no start (NFR-SEC-06)
         cipher = EnvelopeCipher(key_provider.from_env())
         tracer = tracer_from_env("webhook-api")

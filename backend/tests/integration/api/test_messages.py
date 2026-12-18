@@ -9,8 +9,10 @@ from typing import Any
 import asyncpg
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from webhooks.api.main import create_app
+from webhooks.db.session import SqlUnitOfWork
 
 from ..conftest import _url
 from .conftest import MovableClock, bearer, fake_resolve, new_email, register
@@ -239,6 +241,19 @@ def test_bad_idempotency_key_and_missing_scope(
         "/v1/api-keys", json={"name": "w", "scopes": ["messages:write"]}, headers=owner
     ).json()["key"]
     assert _send(client, bearer(writer), app_id, PAID).status_code == 202
+
+
+def test_every_connection_busy_is_503_not_500(
+    owner: Headers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_: object, **__: object) -> None:
+        raise PoolTimeout("QueuePool limit reached")
+
+    monkeypatch.setattr(SqlUnitOfWork, "begin", busy)  # what an exhausted pool raises
+    with TestClient(create_app(None, fake_resolve), raise_server_exceptions=False) as full:
+        response = _send(full, owner, "app_x", PAID)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "unavailable"
 
 
 def test_database_down_is_503(owner: Headers, monkeypatch: pytest.MonkeyPatch) -> None:

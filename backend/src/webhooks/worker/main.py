@@ -19,12 +19,10 @@ import socket
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from sqlalchemy.ext.asyncio import create_async_engine
-
 from webhooks.core import config
 from webhooks.core.clock import SystemClock
 from webhooks.core.logging import configure
-from webhooks.db.session import SqlUnitOfWork
+from webhooks.db.session import SqlUnitOfWork, pooled_engine
 from webhooks.domain.retry_classes import parse_retry_class_table
 from webhooks.integrations.kafka_client import (
     AiokafkaDestinationClient,
@@ -36,17 +34,17 @@ from webhooks.observability.metrics import PrometheusDeliveryMetrics, serve_work
 from webhooks.observability.tracing import tracer_from_env
 from webhooks.security import key_provider
 from webhooks.security.encryption import EnvelopeCipher
-from webhooks.security.http_transport import PinnedTransport
+from webhooks.security.http_transport import EgressResolver, PinnedTransport
 from webhooks.security.mtls import client_ssl_from_env
 from webhooks.security.s3_client import HttpxObjectStorage
 from webhooks.security.signing import signature_header
-from webhooks.security.ssrf import SsrfGuard
+from webhooks.security.ssrf import SsrfGuard, system_resolver
 from webhooks.services.chores import ChoreService
 from webhooks.services.delivery import DeliveryService
 from webhooks.services.health import HealthService
 from webhooks.services.maintenance import ArchiveConfig, MaintenanceService
 from webhooks.services.outbox import OutboxRelay
-from webhooks.worker.dispatcher import Dispatcher
+from webhooks.worker.dispatcher import Dispatcher, send
 from webhooks.worker.health import serve
 
 log = logging.getLogger(__name__)
@@ -91,22 +89,29 @@ async def run() -> None:
     connect_args: dict[str, object] = {"server_settings": {"jit": "off"}}
     if internal_ssl is not None:
         connect_args["ssl"] = internal_ssl
-    engine = create_async_engine(
-        os.environ["WEBHOOK_WORKER_DATABASE_URL"], connect_args=connect_args
-    )
+    engine = pooled_engine(os.environ["WEBHOOK_WORKER_DATABASE_URL"], connect_args)
     uow = SqlUnitOfWork(engine)
-    guard = SsrfGuard(allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true")
     egress_url = os.environ.get("WEBHOOK_EGRESS_PROXY_URL", "").strip() or None
     if os.environ.get("WEBHOOK_REQUIRE_EGRESS_PROXY", "false") == "true" and egress_url is None:
         raise RuntimeError("WEBHOOK_EGRESS_PROXY_URL is required when egress proxy is enforced.")
-    s3 = HttpxObjectStorage()
+    guard = SsrfGuard(
+        allow_http=os.environ.get("WEBHOOK_DEV_MODE", "false") == "true",
+        resolve=EgressResolver(egress_url, internal_ssl) if egress_url else system_resolver,
+    )
+    s3 = HttpxObjectStorage(egress_proxy_url=egress_url, egress_ssl=internal_ssl)
+    archive = ArchiveConfig.from_env()
+    archive_s3, archive_guard = s3, guard
+    if archive is not None and archive.allow_private:
+        # the operator's own store, on this network: reached directly, tenants' URLs never are
+        archive_s3 = HttpxObjectStorage(verify=internal_ssl)
+        archive_guard = SsrfGuard(allow_http=True, allow_private=True)
     maintenance = MaintenanceService(
         uow,
         retention_days,
         cipher=cipher,
-        storage=s3,
-        guard=guard,
-        archive=ArchiveConfig.from_env(),
+        storage=archive_s3,
+        guard=archive_guard,
+        archive=archive,
     )
     tracer = tracer_from_env("webhook-worker")
     kafka_client = (  # opt-in only: see EndpointService(allow_kafka=...)
@@ -137,8 +142,12 @@ async def run() -> None:
     server = await serve(HealthService(uow, cipher), port)
     queue_backend = os.environ.get("WEBHOOK_QUEUE_BACKEND", "postgres")
     kafka_brokers = os.environ.get("WEBHOOK_KAFKA_BROKERS", "kafka:29092")
-    broker = AiokafkaQueueBroker(kafka_brokers) if queue_backend == "kafka" else None
-    consumer = AiokafkaJobConsumer(kafka_brokers) if queue_backend == "kafka" else None
+    broker = (
+        AiokafkaQueueBroker(kafka_brokers, tls=internal_ssl) if queue_backend == "kafka" else None
+    )
+    consumer = (
+        AiokafkaJobConsumer(kafka_brokers, tls=internal_ssl) if queue_backend == "kafka" else None
+    )
     try:
         tasks = [
             Dispatcher(service).run(stop),
@@ -169,19 +178,31 @@ async def run() -> None:
 async def _consume_kafka(
     service: DeliveryService, consumer: AiokafkaJobConsumer, stop: asyncio.Event
 ) -> None:
-    """NFR-SCAL-02: claim Kafka-queued jobs through PostgreSQL fencing tokens."""
+    """NFR-SCAL-02: claim Kafka-queued jobs through PostgreSQL fencing tokens.
+
+    A pointer is only a wake-up: a job that cannot be claimed now (endpoint limit, ordering, a
+    retry later) is found by the Dispatcher's poll, so the batch is committed either way.
+    """
+
+    async def one(tenant_id: str, job_id: str) -> None:
+        try:
+            lease = await service.claim_job(tenant_id, job_id)
+        except Exception:
+            log.exception("Kafka claim failed", extra={"job_id": job_id})
+            return
+        if lease is not None:
+            await send(service, lease)
+
     while not stop.is_set():
         try:
             batch = await consumer.poll()
-            for tenant_id, job_id in batch:
-                lease = await service.claim_job(tenant_id, job_id)
-                if lease is not None:
-                    await service.deliver(lease)
             if batch:
+                await asyncio.gather(*(one(tenant_id, job_id) for tenant_id, job_id in batch))
                 await consumer.commit()
-        except Exception:
+        except Exception:  # the broker is away: the Dispatcher delivers from PostgreSQL meanwhile
             log.exception("Kafka consumer pass failed")
-            await asyncio.sleep(1.0)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), 1.0)
 
 
 def main() -> None:

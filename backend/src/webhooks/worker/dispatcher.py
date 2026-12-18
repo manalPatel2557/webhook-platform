@@ -39,6 +39,28 @@ PER_ENDPOINT = 10  # the default endpoint limit (DB-13)
 MAX_BYTES = 16 * 1024 * 1024  # body bytes in flight per worker (FR-DEL-10)
 
 
+async def send(service: DeliveryService, lease: Lease, renew_every: float = RENEW_EVERY) -> None:
+    """Delivers one lease in a task of its own, renewing it meanwhile. Never raises."""
+    bind(tenant_id=lease.tenant_id, message_id=lease.message_id)  # this task's lines only
+    renewer = asyncio.create_task(_renew(service, lease, renew_every))
+    try:
+        await service.deliver(lease)
+    except Exception:  # never the URL or headers: they may hold secrets (FR-OPS-07)
+        log.exception("Delivery failed", extra={"job_id": lease.job_id})
+    finally:
+        renewer.cancel()
+
+
+async def _renew(service: DeliveryService, lease: Lease, every: float) -> None:
+    while True:
+        await asyncio.sleep(every)
+        try:
+            if not await service.renew(lease):
+                return  # lost: RECORD is fenced, so the late result will be discarded
+        except Exception:
+            log.exception("Lease renewal failed", extra={"job_id": lease.job_id})
+
+
 class Dispatcher:
     def __init__(
         self,
@@ -92,11 +114,12 @@ class Dispatcher:
             if free <= 0:
                 continue  # at its fair share: claimed again when one of its sends finishes
             per_endpoint = min(PER_ENDPOINT, free)
+            busy = self._busy[tenant]  # read first: its last send may finish during the claim
             leases = await self._service.claim(tenant, free // per_endpoint, per_endpoint)
-            if not leases and not self._busy[tenant]:  # capped tenants are not skipped
+            if not leases and not busy:  # capped tenants are not skipped
                 self._skip[tenant] = time.monotonic() + SKIP
             for lease in leases:
-                task = asyncio.create_task(self._send(lease))
+                task = asyncio.create_task(send(self._service, lease, self._renew_every))
                 self._tasks.add(task)
                 self._busy[tenant] += 1
                 self._bytes += lease.size
@@ -110,25 +133,6 @@ class Dispatcher:
         self._busy[tenant] -= 1
         if not self._busy[tenant]:
             del self._busy[tenant]
-
-    async def _send(self, lease: Lease) -> None:
-        bind(tenant_id=lease.tenant_id, message_id=lease.message_id)  # this task's lines only
-        renewer = asyncio.create_task(self._renew(lease))
-        try:
-            await self._service.deliver(lease)
-        except Exception:  # never the URL or headers: they may hold secrets (FR-OPS-07)
-            log.exception("Delivery failed", extra={"job_id": lease.job_id})
-        finally:
-            renewer.cancel()
-
-    async def _renew(self, lease: Lease) -> None:
-        while True:
-            await asyncio.sleep(self._renew_every)
-            try:
-                if not await self._service.renew(lease):
-                    return  # lost: RECORD is fenced, so the late result will be discarded
-            except Exception:
-                log.exception("Lease renewal failed", extra={"job_id": lease.job_id})
 
     async def _drain(self) -> None:
         if not self._tasks:

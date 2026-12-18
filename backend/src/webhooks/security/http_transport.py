@@ -117,6 +117,29 @@ class PinnedTransport:
         )
 
 
+class EgressResolver:
+    """The SSRF guard's resolver for a service with no route to public DNS (NFR-SEC-07): the
+    egress proxy looks the name up. The guard still judges the addresses itself."""
+
+    def __init__(self, proxy_url: str, ssl_context: ssl.SSLContext | None) -> None:
+        # kept open between lookups, but for less than uvicorn's 5 s: never a connection it closed
+        self._client = httpx.AsyncClient(
+            base_url=proxy_url,
+            verify=ssl_context or ssl.create_default_context(),
+            trust_env=False,
+            timeout=5.0,
+            limits=httpx.Limits(keepalive_expiry=2.0),
+        )
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        try:
+            resp = await self._client.post("/resolve", json={"host": host, "port": port})
+            resp.raise_for_status()
+        except httpx.HTTPError as error:  # what the guard treats as "does not resolve"
+            raise OSError("egress proxy lookup failed") from error
+        return [str(a) for a in resp.json()["addresses"]]
+
+
 def serialize_outcome(outcome: Outcome) -> dict[str, Any]:
     return {
         "latency_ms": outcome.latency_ms,

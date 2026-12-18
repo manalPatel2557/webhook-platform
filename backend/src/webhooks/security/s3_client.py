@@ -2,10 +2,12 @@
 
 Uses path-style S3 URLs (`{endpoint_url}/{bucket}/{key}`), checks/pins to the resolved IP
 from SsrfGuard, never follows redirects, and uses no external S3 SDK (zero cost, contained
-inside `webhooks.security` alongside `http_transport.py`).
+inside `webhooks.security` alongside `http_transport.py`). With `egress_proxy_url` set, the
+request is signed here and sent by the egress proxy (NFR-SEC-07), which never sees the secret key.
 """
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import ssl
@@ -88,7 +90,17 @@ def _canonical_path(base_path: str, bucket: str, key: str) -> str:
     return "/" + quote(joined, safe="/-_.~")
 
 
-def _failure(error: BaseException) -> ErrorClass:
+class ProxyRefusedError(OSError):
+    """The egress proxy did not send the request, or its send failed; `error_class` says why."""
+
+    def __init__(self, error_class: ErrorClass) -> None:
+        super().__init__(f"egress proxy: {error_class.value}")
+        self.error_class = error_class
+
+
+def failure_class(error: BaseException) -> ErrorClass:
+    if isinstance(error, ProxyRefusedError):
+        return error.error_class
     if isinstance(error, (httpx.TimeoutException, TimeoutError)):
         return ErrorClass.TIMEOUT
     cause: BaseException | None = error
@@ -100,9 +112,18 @@ def _failure(error: BaseException) -> ErrorClass:
 
 
 class HttpxObjectStorage:
-    def __init__(self, *, timeout: float = TIMEOUT, verify: ssl.SSLContext | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = TIMEOUT,
+        verify: ssl.SSLContext | None = None,
+        egress_proxy_url: str | None = None,
+        egress_ssl: ssl.SSLContext | None = None,
+    ) -> None:
         self._timeout = timeout
         self._verify = verify or ssl.create_default_context()
+        self._proxy_url = egress_proxy_url.rstrip("/") if egress_proxy_url else None
+        self._egress_ssl = egress_ssl
 
     async def _send(
         self,
@@ -124,7 +145,6 @@ class HttpxObjectStorage:
         base = httpx.URL(endpoint_url)
         path = _canonical_path(base.path, bucket, key)
         target = base.copy_with(path=path, query=None)
-        pinned = target.copy_with(host=address)
         hdrs = sign_v4_headers(
             method,
             host=base.netloc.decode("ascii"),
@@ -136,16 +156,31 @@ class HttpxObjectStorage:
             now=datetime.now(UTC),
             extra_headers=extra_headers,
         )
+        if self._proxy_url is not None:
+            return await self._send_via_proxy(method, str(target), hdrs, body, limit)
+        return await self.send_signed(method, str(target), address, hdrs, body, limit)
+
+    async def send_signed(
+        self,
+        method: str,
+        url: str,
+        address: str,
+        headers: dict[str, str],
+        body: bytes,
+        limit: int,
+    ) -> tuple[httpx.Response, bytes]:
+        """One signed request to the checked address; the egress proxy calls this too."""
+        target = httpx.URL(url)
         async with httpx.AsyncClient(
             verify=self._verify, trust_env=False, follow_redirects=False, timeout=self._timeout
         ) as client:
             async with asyncio.timeout(self._timeout):
                 request = client.build_request(
                     method,
-                    pinned,
-                    headers=hdrs,
+                    target.copy_with(host=address),
+                    headers=headers,
                     content=body if body else None,
-                    extensions={"sni_hostname": base.host},
+                    extensions={"sni_hostname": target.host},
                 )
                 resp = await client.send(request, stream=True)
                 try:  # read at most `limit` bytes: the server is not trusted to be small
@@ -157,6 +192,30 @@ class HttpxObjectStorage:
                 finally:
                     await resp.aclose()
         return resp, bytes(content)
+
+    async def _send_via_proxy(
+        self, method: str, url: str, headers: dict[str, str], body: bytes, limit: int
+    ) -> tuple[httpx.Response, bytes]:
+        payload = {
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body_b64": base64.b64encode(body).decode(),
+            "limit": limit,
+        }
+        wait = self._timeout + 2.0  # the proxy's own timeout answers first
+        async with httpx.AsyncClient(
+            verify=self._egress_ssl or self._verify, trust_env=False, timeout=wait
+        ) as client:
+            async with asyncio.timeout(wait):
+                resp = await client.post(f"{self._proxy_url}/object", json=payload)
+        if resp.status_code != 200:
+            raise ProxyRefusedError(ErrorClass.CONNECT)
+        data = resp.json()
+        if data["error"]:
+            raise ProxyRefusedError(ErrorClass(data["error"]))
+        sent = httpx.Response(data["status_code"], headers=[(k, v) for k, v in data["headers"]])
+        return sent, base64.b64decode(data["body_b64"])
 
     async def put_object(
         self,
@@ -188,7 +247,7 @@ class HttpxObjectStorage:
                 extra_headers=extra,
             )
         except (httpx.HTTPError, TimeoutError, OSError) as err:
-            return Outcome(_ms(began), _failure(err))
+            return Outcome(_ms(began), failure_class(err))
         err_cls: ErrorClass | None = None
         if not (200 <= resp.status_code < 300):
             err_cls = ErrorClass.REDIRECT if 300 <= resp.status_code < 400 else ErrorClass.HTTP

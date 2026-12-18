@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException
 
 from webhooks.core.errors import WebhookError
@@ -115,7 +116,8 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(WebhookError, _webhook_error)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
-    # FR-ING-03: a lost database is a 503, never a 202; asyncpg refusals arrive as OSError
-    for lost in (OperationalError, InterfaceError, OSError):
+    # FR-ING-03: a lost database is a 503, never a 202; asyncpg refusals arrive as OSError,
+    # and PoolTimeout means every connection stayed busy (overload)
+    for lost in (OperationalError, InterfaceError, PoolTimeout, OSError):
         app.add_exception_handler(lost, _database_down)
     app.add_exception_handler(Exception, _unexpected_error)

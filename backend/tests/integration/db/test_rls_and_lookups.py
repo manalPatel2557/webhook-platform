@@ -113,10 +113,10 @@ async def test_every_tenant_policy_is_the_tenant_check_and_nothing_wider(
 
 
 async def test_app_roles_cannot_reach_attempt_partitions_directly(
-    owner: asyncpg.Connection,
+    owner: asyncpg.Connection, plain_owner: asyncpg.Connection
 ) -> None:
     # parent policies do not apply to a partition queried by name, so roles get no grant on one
-    await owner.fetch("SELECT * FROM maintain_attempt_partitions(current_date, 1, 30)")
+    await plain_owner.fetch("SELECT * FROM maintain_attempt_partitions(current_date, 1, 30)")
     rows = await owner.fetch(
         "SELECT c.relname, r.rolname FROM pg_class c CROSS JOIN pg_roles r"
         " WHERE c.relispartition AND c.relnamespace = 'public'::regnamespace"
@@ -217,7 +217,7 @@ async def test_security_definer_functions_are_hardened(owner: asyncpg.Connection
         " AS public_can_execute"
         " FROM pg_proc p WHERE p.prosecdef"
     )
-    assert len(rows) == 19  # 5 (0002), 9 (0008), 2 (0012), 1 (0014), 1 (0015), 1 (0019)
+    assert len(rows) == 20  # 5 (0002), 9 (0008), 2 (0012), 1 each (0014, 0015, 0019, 0021)
     for row in rows:
         assert row["proconfig"] == ["search_path=pg_catalog, pg_temp"], row["name"]
         assert row["owner"] == "webhook_lookup", row["name"]
@@ -441,6 +441,53 @@ async def test_due_tenants_looks_past_a_paused_endpoint(
         "SELECT next_attempt_at FROM delivery_jobs WHERE id = $1", ready
     )
     assert due_at == expected
+
+
+# ------------------------------------------------------------------ queue depth (NFR-SCAL-04)
+
+
+async def test_the_autoscaler_role_sees_the_queue_depth_and_nothing_else(
+    owner: asyncpg.Connection, app: asyncpg.Connection, worker: asyncpg.Connection, seed: Seed
+) -> None:
+    """KEDA has no tenant: it counts through the function, and RLS still hides every row."""
+    depth = "SELECT lookup.due_job_count(10000)"
+
+    async def due() -> int:
+        async with owner.transaction():
+            await owner.execute("SET LOCAL ROLE webhook_scaler")
+            return int(await owner.fetchval(depth))
+
+    before = await due()
+    job = await _add_job(owner, seed.tenant, seed.message, seed.endpoint)
+    assert await due() == before + 1
+    async with owner.transaction():
+        await owner.execute("SET LOCAL ROLE webhook_scaler")
+        assert await owner.fetchval("SELECT lookup.due_job_count(0)") == 0  # stops at its limit
+    await owner.execute(
+        "UPDATE delivery_jobs SET next_attempt_at = now() + interval '1 hour' WHERE id = $1", job
+    )
+    assert await due() == before
+    await owner.execute("UPDATE delivery_jobs SET next_attempt_at = now() WHERE id = $1", job)
+    await owner.execute(
+        "UPDATE endpoints SET gate_not_before = now() + interval '2 minutes' WHERE id = $1",
+        seed.endpoint,
+    )
+    assert await due() == before  # more workers would not help a paused endpoint
+
+    for conn in (app, worker):
+        with pytest.raises(InsufficientPrivilegeError):
+            await conn.fetch(depth)
+    for denied in ("SELECT 1 FROM delivery_jobs", "SELECT * FROM lookup.due_tenants(1)"):
+        async with owner.transaction():
+            await owner.execute("SET LOCAL ROLE webhook_scaler")
+            with pytest.raises(InsufficientPrivilegeError):
+                async with owner.transaction():  # a savepoint
+                    await owner.fetch(denied)
+    role = await owner.fetchrow(
+        "SELECT rolcanlogin, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'webhook_scaler'"
+    )
+    assert role is not None
+    assert tuple(role.values()) == (False, False, False)
 
 
 async def test_passkey_tables_enforce_rls_and_direct_update_is_denied(

@@ -1,10 +1,11 @@
-# NFR-SEC-10: Default-deny ingress & egress NetworkPolicies for webhook-platform.
-# Workers have zero external internet access and can talk ONLY to postgres and egress-proxy.
+# NFR-SEC-10, NFR-SEC-07: nothing may connect in or out unless a policy below says so. Only the
+# egress proxy reaches the internet. Each policy names one service and covers both directions.
+# shortcut: every pod may ask the cluster's DNS, which also resolves public names, so a compromised
+# worker could leak data in DNS queries; give CoreDNS a cluster-only zone if that matters to you.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: default-deny-all
-  namespace: webhook-platform
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
@@ -13,7 +14,6 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-dns-egress
-  namespace: webhook-platform
 spec:
   podSelector: {}
   policyTypes: [Egress]
@@ -22,17 +22,17 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
       ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-postgres
-  namespace: webhook-platform
 spec:
   podSelector:
     matchLabels:
@@ -41,26 +41,23 @@ spec:
   ingress:
     - from:
         - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [ingestion-api, management-api, worker, migrate, partitions]
+        - namespaceSelector:  # the queue-depth query
             matchLabels:
-              app: ingestion-api
-        - podSelector:
+              kubernetes.io/metadata.name: keda
+          podSelector:
             matchLabels:
-              app: management-api
-        - podSelector:
-            matchLabels:
-              app: worker
-        - podSelector:
-            matchLabels:
-              app: migrate
+              app: keda-operator
       ports:
-        - protocol: TCP
-          port: 5432
+        - {protocol: TCP, port: 5432}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-valkey
-  namespace: webhook-platform
 spec:
   podSelector:
     matchLabels:
@@ -69,84 +66,186 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app: ingestion-api
-        - podSelector:
-            matchLabels:
-              app: management-api
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [ingestion-api, management-api]
       ports:
-        - protocol: TCP
-          port: 6379
+        - {protocol: TCP, port: 6379}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-apis
-  namespace: webhook-platform
+  name: allow-migrations  # the migrate Job and the partitions service
 spec:
   podSelector:
     matchExpressions:
       - key: app
         operator: In
-        values: [ingestion-api, management-api]
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - ports:
-        - protocol: TCP
-          port: 8000
+        values: [migrate, partitions]
+  policyTypes: [Egress]
   egress:
     - to:
         - podSelector:
             matchLabels:
               app: postgres
       ports:
-        - protocol: TCP
-          port: 5432
+        - {protocol: TCP, port: 5432}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingestion-api
+spec:
+  podSelector:
+    matchLabels:
+      app: ingestion-api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: caddy
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - {protocol: TCP, port: 5432}
     - to:
         - podSelector:
             matchLabels:
               app: valkey
       ports:
-        - protocol: TCP
-          port: 6379
+        - {protocol: TCP, port: 6379}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-management-api
+spec:
+  podSelector:
+    matchLabels:
+      app: management-api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [caddy, dashboard]
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - {protocol: TCP, port: 5432}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: valkey
+      ports:
+        - {protocol: TCP, port: 6379}
+    - to:  # looks endpoint host names up (FR-END-02)
+        - podSelector:
+            matchLabels:
+              app: egress-proxy
+      ports:
+        - {protocol: TCP, port: 8444}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-worker
-  namespace: webhook-platform
 spec:
   podSelector:
     matchLabels:
       app: worker
   policyTypes: [Ingress, Egress]
   ingress:
-    - ports:
-        - protocol: TCP
-          port: 8001
-        - protocol: TCP
-          port: 9100
+    - from:  # metrics, for a Prometheus you run in this namespace
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - {protocol: TCP, port: 9100}
   egress:
     - to:
         - podSelector:
             matchLabels:
               app: postgres
       ports:
-        - protocol: TCP
-          port: 5432
+        - {protocol: TCP, port: 5432}
     - to:
         - podSelector:
             matchLabels:
               app: egress-proxy
       ports:
-        - protocol: TCP
-          port: 8444
+        - {protocol: TCP, port: 8444}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dashboard
+spec:
+  podSelector:
+    matchLabels:
+      app: dashboard
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: caddy
+      ports:
+        - {protocol: TCP, port: 3443}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: management-api
+      ports:
+        - {protocol: TCP, port: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-caddy
+spec:
+  podSelector:
+    matchLabels:
+      app: caddy
+  policyTypes: [Ingress, Egress]
+  ingress:  # the public entrance: an Ingress, a load balancer or a tunnel
+    - ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [ingestion-api, management-api]
+      ports:
+        - {protocol: TCP, port: 8000}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: dashboard
+      ports:
+        - {protocol: TCP, port: 3443}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: allow-egress-proxy
-  namespace: webhook-platform
 spec:
   podSelector:
     matchLabels:
@@ -155,23 +254,24 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app: worker
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [worker, management-api]
       ports:
-        - protocol: TCP
-          port: 8444
+        - {protocol: TCP, port: 8444}
   egress:
-    - to:
+    - to:  # an endpoint URL may name any port; the proxy's own SSRF check is the first line
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
+              - 0.0.0.0/8
               - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
               - 172.16.0.0/12
               - 192.168.0.0/16
-              - 169.254.0.0/16
-              - 127.0.0.0/8
+              - 224.0.0.0/3
       ports:
-        - protocol: TCP
-          port: 443
-        - protocol: TCP
-          port: 80
+        - {protocol: TCP, port: 1, endPort: 65535}

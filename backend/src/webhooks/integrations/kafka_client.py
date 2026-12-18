@@ -8,6 +8,7 @@ import json
 import ssl
 import time
 from collections.abc import Sequence
+from typing import Any
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.errors import KafkaError, KafkaTimeoutError
@@ -20,12 +21,24 @@ DELIVERY_TOPIC = "webhooks.deliveries"
 REQUEST_TIMEOUT_MS = 10_000
 
 
+def _internal(tls: ssl.SSLContext | None) -> dict[str, Any]:
+    """The platform's own broker: mutual TLS if internal certificates are set (NFR-SEC-08)."""
+    return {"security_protocol": "SSL" if tls else "PLAINTEXT", "ssl_context": tls}
+
+
 class AiokafkaQueueBroker:
     """Publishes OutboxEntry pointers onto Kafka partitioned by `(tenant, endpoint, order)`."""
 
-    def __init__(self, bootstrap_servers: str, topic: str = DELIVERY_TOPIC) -> None:
+    def __init__(
+        self,
+        bootstrap_servers: str,
+        topic: str = DELIVERY_TOPIC,
+        *,
+        tls: ssl.SSLContext | None = None,
+    ) -> None:
         self._servers = bootstrap_servers
         self._topic = topic
+        self._tls = tls
         self._producer: AIOKafkaProducer | None = None
 
     async def start(self) -> None:
@@ -33,9 +46,16 @@ class AiokafkaQueueBroker:
             producer = AIOKafkaProducer(
                 bootstrap_servers=self._servers,
                 acks="all",
+                # not idempotent: aiokafka then retries forever, and an outage would hang the relay;
+                # a pointer sent twice is ignored by the fenced claim
                 request_timeout_ms=REQUEST_TIMEOUT_MS,
+                **_internal(self._tls),
             )
-            await producer.start()
+            try:
+                await producer.start()
+            except BaseException:  # the broker is down: leave no half-open client behind
+                await producer.stop()
+                raise
             self._producer = producer
 
     async def publish(self, entries: Sequence[OutboxEntry]) -> None:
@@ -43,13 +63,15 @@ class AiokafkaQueueBroker:
             return
         await self.start()
         assert self._producer is not None
+        sent = []
         for e in entries:
             key = kafka_partition_key(e.tenant_id, e.endpoint_id, e.ordering_key).encode()
             payload = json.dumps(
                 {"tenant_id": e.tenant_id, "job_id": e.job_id, "seq": e.seq},
                 separators=(",", ":"),
             ).encode()
-            await self._producer.send_and_wait(self._topic, value=payload, key=key)
+            sent.append(await self._producer.send(self._topic, value=payload, key=key))
+        await asyncio.gather(*sent)  # every one acknowledged, or the whole batch is sent again
 
     async def close(self) -> None:
         if self._producer is not None:
@@ -66,10 +88,12 @@ class AiokafkaJobConsumer:
         *,
         topic: str = DELIVERY_TOPIC,
         group_id: str = "webhook-workers",
+        tls: ssl.SSLContext | None = None,
     ) -> None:
         self._servers = bootstrap_servers
         self._topic = topic
         self._group_id = group_id
+        self._tls = tls
         self._consumer: AIOKafkaConsumer | None = None
 
     async def start(self) -> None:
@@ -80,8 +104,13 @@ class AiokafkaJobConsumer:
                 group_id=self._group_id,
                 enable_auto_commit=False,
                 auto_offset_reset="earliest",
+                **_internal(self._tls),
             )
-            await consumer.start()
+            try:
+                await consumer.start()
+            except BaseException:
+                await consumer.stop()
+                raise
             self._consumer = consumer
 
     async def poll(self, *, timeout_ms: int = 250, max_records: int = 50) -> list[tuple[str, str]]:

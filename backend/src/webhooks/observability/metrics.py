@@ -56,10 +56,11 @@ class PrometheusDeliveryMetrics:
         LAG_SECONDS.observe(max(lag, 0.0))
 
     def queue(self, depth: dict[str, int], breakers: dict[str, int]) -> None:
-        for status, count in depth.items():
-            QUEUE_DEPTH.labels(status).set(count)
-        for state, count in breakers.items():
-            BREAKERS.labels(state).set(count)
+        # the query names only what exists now; a gauge keeps its last value, so set the rest to 0
+        for status in ("pending", "retrying", "in_flight"):
+            QUEUE_DEPTH.labels(status).set(depth.get(status, 0))
+        for state in ("closed", "open", "half_open"):
+            BREAKERS.labels(state).set(breakers.get(state, 0))
 
 
 def api_metrics() -> tuple[bytes, str]:

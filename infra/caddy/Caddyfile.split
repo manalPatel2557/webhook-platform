@@ -1,11 +1,19 @@
 # Split-service front proxy (NFR-SCAL-03, NFR-SEC-09): routes high-volume ingestion
 # requests to ingestion-api and control-plane / portal / read paths to management-api.
+# Every upstream is reached over mutual TLS (NFR-SEC-08).
 {
 	auto_https off
 	admin off
 	servers {
 		trusted_proxies static private_ranges
 		client_ip_headers CF-Connecting-IP
+	}
+}
+
+(mtls) {
+	transport http {
+		tls_client_auth /certs/tls.crt /certs/tls.key
+		tls_trust_pool file /certs/ca.crt
 	}
 }
 
@@ -25,16 +33,31 @@
 		method POST
 		path /v1/apps/*/messages /v1/in/*
 	}
-	reverse_proxy @ingest ingestion-api:8000 {
+	reverse_proxy @ingest https://ingestion-api:8000 {
 		header_up X-Forwarded-For {client_ip}
+		import mtls
 	}
 
 	@mgmt path /v1/* /healthz /readyz /portal/redeem
-	reverse_proxy @mgmt management-api:8000 {
+	reverse_proxy @mgmt https://management-api:8000 {
 		header_up X-Forwarded-For {client_ip}
+		import mtls
 	}
 
-	reverse_proxy dashboard:3000 {
+	reverse_proxy https://dashboard:3443 {
 		header_up X-Forwarded-For {client_ip}
+		import mtls
+	}
+
+	# the C.8.3 error shape for the one error Caddy answers itself
+	handle_errors 413 {
+		# site headers do not reach responses built here, so repeat them
+		header {
+			Content-Type application/json
+			Cache-Control no-store
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			-Server
+		}
+		respond `{"error":{"code":"payload_too_large","message":"The request body is above 270336 bytes.","request_id":null}}` 413
 	}
 }

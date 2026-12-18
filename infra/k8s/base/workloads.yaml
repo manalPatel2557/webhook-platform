@@ -1,14 +1,26 @@
+# Application workloads, configured like docker-compose.split.yml. Each pod gets its own certificate
+# and only the secrets it uses; none gets a Kubernetes API token.
+# `tier: app` marks what scripts/k8s-up.* starts only after the migrations are done.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: migrate
-  namespace: webhook-platform
+  name: migrate  # a Job cannot be changed: scripts/k8s-up.* deletes it and applies it again
 spec:
+  backoffLimit: 10  # fails until postgres is ready
   template:
+    metadata:
+      labels:
+        app: migrate
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
       securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: migrate
           image: webhook-platform/backend:local
@@ -16,20 +28,91 @@ spec:
           env:
             - name: WEBHOOK_OWNER_DATABASE_URL
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: owner_database_url
+                secretKeyRef: {name: webhook-secrets, key: owner_database_url}
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /certs/ca.crt
+            - name: PGSSLCERT
+              value: /certs/tls.crt
+            - name: PGSSLKEY
+              value: /certs/tls.key
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: certs
+          secret: {secretName: mtls-migrate, defaultMode: 0440}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: partitions
+  labels:
+    tier: app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: partitions
+  template:
+    metadata:
+      labels:
+        app: partitions
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: partitions  # DB-19: no attempt can be recorded without the day's partition
+          image: webhook-platform/backend:local
+          command: ["python", "-m", "webhooks.cli.admin", "maintain-partitions", "--interval", "3600"]
+          env:
+            - name: WEBHOOK_OWNER_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: webhook-secrets, key: owner_database_url}
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /certs/ca.crt
+            - name: PGSSLCERT
+              value: /certs/tls.crt
+            - name: PGSSLKEY
+              value: /certs/tls.key
+            - name: WEBHOOK_RETENTION_DAYS
+              value: "30"
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: certs
+          secret: {secretName: mtls-migrate, defaultMode: 0440}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ingestion-api
-  namespace: webhook-platform
+  labels:
+    tier: app
 spec:
   replicas: 1
   selector:
@@ -40,59 +123,89 @@ spec:
       labels:
         app: ingestion-api
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: ingestion-api
           image: webhook-platform/backend:local
-          command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000"]
+          command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000",
+                    "--no-server-header", "--log-config", "config/logging.json",
+                    "--ssl-certfile", "/certs/tls.crt", "--ssl-keyfile", "/certs/tls.key",
+                    "--ssl-ca-certs", "/certs/ca.crt", "--ssl-cert-reqs", "2"]  # 2: client certificate required
           ports:
             - containerPort: 8000
           env:
+            - {name: WEB_CONCURRENCY, value: "4"}  # uvicorn processes (CR-10), up to 10 database connections each
+            - {name: PROMETHEUS_MULTIPROC_DIR, value: /tmp/metrics}  # one /metrics for all processes
+            - name: WEBHOOK_MTLS_CA
+              value: /certs/ca.crt
+            - name: WEBHOOK_MTLS_CERT
+              value: /certs/tls.crt
+            - name: WEBHOOK_MTLS_KEY
+              value: /certs/tls.key
             - name: WEBHOOK_APP_DATABASE_URL
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: app_database_url
+                secretKeyRef: {name: webhook-secrets, key: app_database_url}
             - name: WEBHOOK_CURSOR_KEY
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: cursor_key
+                secretKeyRef: {name: webhook-secrets, key: cursor_key}
             - name: WEBHOOK_MASTER_KEY_FILE
               value: /run/secrets/master_key
             - name: WEBHOOK_VALKEY_URL
-              value: redis://valkey:6379/0
+              value: rediss://valkey:6379/0?ssl_ca_certs=/certs/ca.crt&ssl_certfile=/certs/tls.crt&ssl_keyfile=/certs/tls.key
+            - name: FORWARDED_ALLOW_IPS
+              value: "*"
           volumeMounts:
-            - name: master-key
-              mountPath: /run/secrets
-              readOnly: true
+            - {name: metrics, mountPath: /tmp/metrics}
+            - {name: certs, mountPath: /certs, readOnly: true}
+            - {name: master-key, mountPath: /run/secrets, readOnly: true}
+          readinessProbe:  # exec: the kubelet cannot present a client certificate
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import ssl, urllib.request
+                  tls = ssl.create_default_context(cafile="/certs/ca.crt")
+                  tls.load_cert_chain("/certs/tls.crt", "/certs/tls.key")
+                  urllib.request.urlopen("https://localhost:8000/readyz", timeout=5, context=tls)
+            periodSeconds: 10
+            timeoutSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8000
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {memory: 1Gi}
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: metrics
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        - name: certs
+          secret: {secretName: mtls-ingestion-api, defaultMode: 0440}
         - name: master-key
           secret:
             secretName: webhook-secrets
+            defaultMode: 0440
             items:
-              - key: master_key
-                path: master_key
+              - {key: master_key, path: master_key}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: ingestion-api
-  namespace: webhook-platform
 spec:
   selector:
     app: ingestion-api
@@ -104,7 +217,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: management-api
-  namespace: webhook-platform
+  labels:
+    tier: app
 spec:
   replicas: 1
   selector:
@@ -115,59 +229,88 @@ spec:
       labels:
         app: management-api
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: management-api
           image: webhook-platform/backend:local
-          command: ["uvicorn", "webhooks.api.management_app:app", "--host", "0.0.0.0", "--port", "8000"]
+          command: ["uvicorn", "webhooks.api.management_app:app", "--host", "0.0.0.0", "--port", "8000",
+                    "--no-server-header", "--log-config", "config/logging.json",
+                    "--ssl-certfile", "/certs/tls.crt", "--ssl-keyfile", "/certs/tls.key",
+                    "--ssl-ca-certs", "/certs/ca.crt", "--ssl-cert-reqs", "2"]  # 2: client certificate required
           ports:
             - containerPort: 8000
           env:
+            - name: WEBHOOK_MTLS_CA
+              value: /certs/ca.crt
+            - name: WEBHOOK_MTLS_CERT
+              value: /certs/tls.crt
+            - name: WEBHOOK_MTLS_KEY
+              value: /certs/tls.key
             - name: WEBHOOK_APP_DATABASE_URL
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: app_database_url
+                secretKeyRef: {name: webhook-secrets, key: app_database_url}
             - name: WEBHOOK_CURSOR_KEY
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: cursor_key
+                secretKeyRef: {name: webhook-secrets, key: cursor_key}
             - name: WEBHOOK_MASTER_KEY_FILE
               value: /run/secrets/master_key
             - name: WEBHOOK_VALKEY_URL
-              value: redis://valkey:6379/0
+              value: rediss://valkey:6379/0?ssl_ca_certs=/certs/ca.crt&ssl_certfile=/certs/tls.crt&ssl_keyfile=/certs/tls.key
+            - name: FORWARDED_ALLOW_IPS
+              value: "*"
+            - name: WEBHOOK_PUBLIC_URL
+              value: http://127.0.0.1:8000
+            - name: WEBHOOK_EGRESS_PROXY_URL
+              value: https://egress-proxy:8444
           volumeMounts:
-            - name: master-key
-              mountPath: /run/secrets
-              readOnly: true
+            - {name: certs, mountPath: /certs, readOnly: true}
+            - {name: master-key, mountPath: /run/secrets, readOnly: true}
+          readinessProbe:  # exec: the kubelet cannot present a client certificate
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import ssl, urllib.request
+                  tls = ssl.create_default_context(cafile="/certs/ca.crt")
+                  tls.load_cert_chain("/certs/tls.crt", "/certs/tls.key")
+                  urllib.request.urlopen("https://localhost:8000/readyz", timeout=5, context=tls)
+            periodSeconds: 10
+            timeoutSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8000
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: certs
+          secret: {secretName: mtls-management-api, defaultMode: 0440}
         - name: master-key
           secret:
             secretName: webhook-secrets
+            defaultMode: 0440
             items:
-              - key: master_key
-                path: master_key
+              - {key: master_key, path: master_key}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: management-api
-  namespace: webhook-platform
 spec:
   selector:
     app: management-api
@@ -179,9 +322,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: egress-proxy
-  namespace: webhook-platform
+  labels:
+    tier: app
 spec:
-  replicas: 1
+  # no `replicas`: KEDA scales it with the workers, whose sends all pass through here
   selector:
     matchLabels:
       app: egress-proxy
@@ -190,29 +334,62 @@ spec:
       labels:
         app: egress-proxy
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: egress-proxy
           image: webhook-platform/backend:local
           command: ["python", "-m", "webhooks.egress.main"]
           ports:
             - containerPort: 8444
+          env:
+            - name: WEBHOOK_MTLS_CA
+              value: /certs/ca.crt
+            - name: WEBHOOK_MTLS_CERT
+              value: /certs/tls.crt
+            - name: WEBHOOK_MTLS_KEY
+              value: /certs/tls.key
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+          readinessProbe:  # exec: the kubelet cannot present a client certificate
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import ssl, urllib.request
+                  tls = ssl.create_default_context(cafile="/certs/ca.crt")
+                  tls.load_cert_chain("/certs/tls.crt", "/certs/tls.key")
+                  urllib.request.urlopen("https://localhost:8444/healthz", timeout=5, context=tls)
+            periodSeconds: 10
+            timeoutSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8444
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 512Mi}
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: certs
+          secret: {secretName: mtls-egress-proxy, defaultMode: 0440}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: egress-proxy
-  namespace: webhook-platform
 spec:
   selector:
     app: egress-proxy
@@ -224,9 +401,10 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: worker
-  namespace: webhook-platform
+  labels:
+    tier: app
 spec:
-  replicas: 1
+  # no `replicas`: KEDA sets them (keda-scaledobject.yaml)
   selector:
     matchLabels:
       app: worker
@@ -235,8 +413,15 @@ spec:
       labels:
         app: worker
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30  # NFR-REL-04: sends in flight get 25 s after SIGTERM
       containers:
         - name: worker
           image: webhook-platform/backend:local
@@ -245,32 +430,51 @@ spec:
             - containerPort: 8001
             - containerPort: 9100
           env:
+            - name: WEBHOOK_MTLS_CA
+              value: /certs/ca.crt
+            - name: WEBHOOK_MTLS_CERT
+              value: /certs/tls.crt
+            - name: WEBHOOK_MTLS_KEY
+              value: /certs/tls.key
             - name: WEBHOOK_WORKER_DATABASE_URL
               valueFrom:
-                secretKeyRef:
-                  name: webhook-secrets
-                  key: worker_database_url
+                secretKeyRef: {name: webhook-secrets, key: worker_database_url}
             - name: WEBHOOK_MASTER_KEY_FILE
               value: /run/secrets/master_key
+            - name: WEBHOOK_RETENTION_DAYS
+              value: "30"
             - name: WEBHOOK_EGRESS_PROXY_URL
-              value: http://egress-proxy:8444
+              value: https://egress-proxy:8444
+            - name: WEBHOOK_REQUIRE_EGRESS_PROXY
+              value: "true"
           volumeMounts:
-            - name: master-key
-              mountPath: /run/secrets
-              readOnly: true
+            - {name: certs, mountPath: /certs, readOnly: true}
+            - {name: master-key, mountPath: /run/secrets, readOnly: true}
           readinessProbe:
             httpGet:
               path: /readyz
               port: 8001
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
       volumes:
+        - name: certs
+          secret: {secretName: mtls-worker, defaultMode: 0440}
         - name: master-key
           secret:
             secretName: webhook-secrets
+            defaultMode: 0440
             items:
-              - key: master_key
-                path: master_key
+              - {key: master_key, path: master_key}

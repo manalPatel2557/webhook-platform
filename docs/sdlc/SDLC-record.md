@@ -66,6 +66,7 @@ Manal Patel · compiled 10 December 2026
   - [C.10 Architecture decision records](#c10-architecture-decision-records)
   - [C.11 Design sign-off](#c11-design-sign-off)
   - [C.12 Design review log](#c12-design-review-log)
+  - [C.13 Post-V1.0 change requests and V2 addendum](#c13-post-v10-change-requests--v2-baseline-addendum-cr-20-to-cr-24-ds-16ds-115)
 
 ---
 
@@ -2654,7 +2655,7 @@ CREATE TABLE audit_events (                          -- insert-only for the app 
 
 #### C.5.4 Roles, row-level security and lookup functions
 
-Six database roles separate who sets up the server, who can change the schema and who runs queries; neither application role can bypass RLS or owns a table (NFR-SEC-03).
+Seven database roles separate who sets up the server, who can change the schema and who runs queries; neither application role can bypass RLS or owns a table (NFR-SEC-03).
 
 | Role | Login | Used by | Privileges (DB-16) |
 | --- | --- | --- | --- |
@@ -2664,6 +2665,7 @@ Six database roles separate who sets up the server, who can change the schema an
 | `webhook_worker` | Yes | Worker process | `USAGE` on `public` and `lookup`. SELECT, INSERT, UPDATE on `delivery_jobs` and `delivery_attempts`; SELECT on `endpoints`, `endpoint_secrets`, `messages`; column-level UPDATE on `endpoints` (`last_success_at`, `last_claimed_at`, `gate_closed_at`, `gate_not_before`, `enabled`, `disabled_reason`, `disabled_at`, `updated_at`; the V1.1 breaker columns); DELETE on `delivery_attempts`, `delivery_jobs`, `messages`, `idempotency_records`, `endpoint_secrets` for retention and expiry, and on `applications`, `endpoints`, `endpoint_filters` for soft-delete cleanup (8.9); DELETE on `event_types`, `api_keys` and `memberships` for tenant deletion (DB-17); on `tenants`, SELECT (`id`, `status`, `response_capture`, `deletion_requested_at`) and UPDATE (`name`, `status`); INSERT on `audit_events`. EXECUTE on `due_tenants`, `purge_sessions`. No UPDATE on `url`, filters or secrets |
 | `webhook_lookup` | No | Owns the lookup functions | `BYPASSRLS`; `USAGE` on `public`; column-level SELECT on exactly the columns the functions read, plus `UPDATE (revoked_at)` and DELETE on `user_sessions` |
 | `webhook_backup` | No | `pg_dump --role` in `infra/backup/backup.sh` | `BYPASSRLS` and `pg_read_all_data`: RLS is forced on the owner too, so a dump as the owner would fail. Reads only |
+| `webhook_scaler` | Yes, where its password is set | KEDA in `infra/k8s` (CR-24, ADR-0034) | `USAGE` on `lookup` and EXECUTE on `lookup.due_job_count`; no table |
 
 Every tenant-owned table gets the same policy, and every transaction sets the tenant with `set_config('app.tenant_id', :tenant, true)`, which ends with the transaction so it cannot leak through the connection pool:
 
@@ -4253,7 +4255,7 @@ A final AI-assisted review (ChatGPT, rated 9/10, "ready to code") found no new d
 
 The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the design phase is complete (section 11).
 
-### C.12 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20 to CR-22, DS-1.6..DS-1.15)
+### C.13 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20 to CR-24, DS-1.6..DS-1.15)
 
 - **CR-20 (`FR-INB-03`):** Inbound deduplication keys by signed sender message ID when the inbound scheme signs one, or by SHA-256 of the raw request body when the scheme signs only the body (`hmac_sha256`, valid within the 24 h idempotency window; operators should prefer timestamped schemes).
 - **CR-21 (Design-record reconciliation from V1 implementation, D5):**
@@ -4261,6 +4263,11 @@ The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the 
   - **C.8.3 / C.8.6 Response Shapes & Errors:** Route 26 returns `{"data": [{"version", "scheme", "secret", "public_key", "valid_until"}]}`; HTTP 405 answers `method_not_allowed`; route 31 filters `status` as `succeeded` (2xx) / `failed` (recorded error); route 32 returns `{"data": [{"endpoint_id", "job_id"}]}` (422 `not_delivered` for unsubscribed targets, 202 `[]` when no original endpoint stays enabled); route 34 returns 202 `{"deletion_requested_at"}` (403 `not_a_member` on repeat); endpoint disable cancels waiting jobs with `cancel_reason = 'endpoint_disabled'` (`'endpoint_gone'` on 410).
   - **C.5.5 / A.10 / Security:** Ingestion reads matching endpoints before inserting the idempotency record (`endpoints_matched`) and keeps ingestion queries in `db/repositories/messages.py`; JSON logging uses stdlib `logging` (`core/logging.py`) instead of `structlog`; DR-13 audit checkpoint export arrived with V1.1 `FR-OPS-01` via `lookup.audit_chain_heads()` under plain `webhook_owner`; OWASP ZAP API scanning is enforced via `NFR-SEC-12` in `.github/workflows/security.yml`.
 - **CR-22 (C.5.4, ADR-0032; accepted by the author, 18 December 2026):** PostgreSQL is initialised by a separate superuser, `webhook_bootstrap`; `webhook_owner` is a plain role, and `webhook_backup` (NOLOGIN, `BYPASSRLS`, `pg_read_all_data`) is what `pg_dump` runs as. Reason: PostgreSQL 16 cannot remove `SUPERUSER` from its bootstrap role, so the V2 Compose stack did not start on an empty volume. No requirement changes; NFR-SEC-03 ("migrations run under a separate owner role") now holds with an owner that is not a superuser.
+- **CR-23 (FR-BIL-01, NFR-PERF-07; accepted by the author, 18 December 2026):** migration `0020` adds `daily_usage.shard` (0 to 15) and makes the primary key `(tenant_id, usage_date, shard)`. Writers add to a random shard and readers sum them, because every accepted message and every recorded attempt queued on one row. No requirement changes.
+- **CR-24 (C.5.4, NFR-SCAL-04, ADR-0034; accepted by the author, 18 December 2026):** migration `0021` adds `lookup.due_job_count(max_n)` and the login role `webhook_scaler`, which may execute it and read no table. The autoscaler could not count jobs under forced RLS. No requirement changes.
+- **Design correction to S8 (ADR-0033, V2-VERIFY-03, 18 December 2026; no requirement changes):** as first built, only the worker-to-egress-proxy hop used mTLS, every container mounted all keys including the CA's, the services could not read them, no service on the internal network could resolve a public name (so no endpoint with a host name could be saved or delivered to), and the stack had no `partitions` service. `docker-compose.split.yml` now meets NFR-SEC-08 on every hop; `scripts/split-smoke.sh` is the S8 exit check (mTLS refusal, direct worker egress fails, failure isolation).
+- **Design correction to S5 (NFR-SEC-09, 18 December 2026; no requirement changes):** as first built, the `pq-tls` proxy issued no certificate, so every TLS handshake failed. `scripts/pq-smoke.sh` is the TLS test that names the negotiated group.
+- **Design corrections to S6, S7 and S9 (ADR-0034, ADR-0035, 18 December 2026; no requirement changes):** see those ADRs. State and open gates: `docs/V2-IMPLEMENTATION-TRACKER.md`.
 - **V2 Sprint Completions (DS-1.6..DS-1.15, ADR-0018..0030):**
   - **S1–S3:** Hardened Debian 13 distroless images, Toxiproxy chaos tests, Syft SBOM + keyless `cosign`, ZAP scan, ordered delivery (`FR-DEL-15`), usage metering/plans (`FR-BIL-01..03`), inbound webhooks (`FR-INB-01..03`), plus D1–D4 fixes (`SecretUnsealError`, advisory-locked maintenance, event-type restore, partial unique app external ID, SHA-pinned CI + Trivy backup scan).
   - **S4 (`DS-1.9`):** Declarative JSON transformation DSL (`domain/transform.py`) and nullable per-job `delivery_jobs.body` (`migrations/0016_s4_transformations.py`).

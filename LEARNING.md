@@ -68,6 +68,9 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 58 | S1 & defect 1: cookie deletion needs the same `path` it was set with, Node `mock.module` + `registerHooks` for extensionless `next/headers`; allowlisted, redacted response headers (`FR-LOG-07`); Toxiproxy fault injection (`NFR-REL-01, 02`); Debian 13 distroless Python 3.12 + Node 22 images (`NFR-SEC-10`); hashed `requirements.lock`, Syft SBOM, cosign, OWASP ZAP API scan (`NFR-SEC-11, 12`) | `dashboard/lib/session.ts`, `dashboard/lib/session.test.mjs`, `migrations/versions/0011_response_headers_safe.py`, `security/redaction.py`, `backend/Dockerfile`, `dashboard/Dockerfile`, `docker-compose.chaos.yml`, `.github/workflows/release.yml`, `.github/workflows/security.yml` | ☐ | ☐ | |
 | 59 | Verification and lock files: hashed locks (`--require-hashes --no-deps`), a dev lock constrained by the runtime lock; why a skipped test is not a pass; what a fake proves and what only a real service proves; why PostgreSQL's bootstrap user must stay a superuser | `backend/requirements.lock`, `backend/requirements-dev.lock`, `infra/postgres/init-roles.sh`, `.github/workflows/ci.yml` | ☐ | ☐ | |
 | 60 | A plain database owner: role attributes are never inherited but privileges are (`WITH INHERIT`, `SET`); `ALTER FUNCTION ... OWNER TO` needs membership and the new owner's CREATE on the schema; `FORCE ROW LEVEL SECURITY` also stops `pg_dump`; `ALTER DEFAULT PRIVILEGES` during a restore; idempotent role scripts with `\gexec` | `infra/postgres/init-roles.sh`, `infra/backup/backup.sh`, `infra/backup/restore.sh`, `tests/integration/db/test_schema_and_grants.py` | ☐ | ☐ | |
+| 61 | Mutual TLS between containers: a private CA, SAN and client certificates; who owns a key file and why PostgreSQL refuses a loose one; `pg_hba.conf` (`hostssl`, `clientcert=verify-ca`); a sidecar in a shared network namespace; why an internal Docker network has no public DNS, and checking addresses yourself when someone else resolves the name | `scripts/gen-mtls-certs.py`, `docker-compose.split.yml`, `infra/postgres/pg_hba.split.conf`, `infra/caddy/Caddyfile.dashboard-mtls`, `security/http_transport.py` (`EgressResolver`) | ☐ | ☐ | |
+| 62 | Autoscaling under row-level security: a SECURITY DEFINER count for a role that reads nothing else; bounded counting; why the egress proxy must scale with the workers; default-deny network policies; secrets in OpenTofu state | `migrations/versions/0021_*.py`, `infra/k8s/base/`, `infra/terraform/` | ☐ | ☐ | |
+| 63 | Outages of Kafka, S3 and Valkey: why an idempotent producer that never gives up hangs a relay; at-least-once pointers with a fenced claim; failing open or closed; Toxiproxy | `integrations/kafka_client.py`, `services/outbox.py`, `tests/integration/db/test_live_infra.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -199,11 +202,15 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `.github/workflows/ci.yml` | CI in three jobs: `fast` (lint, types, import contracts, openapi sync, unit + security tests, no database), `integration` (PostgreSQL, whole suite, coverage gate; only after `fast`), `dashboard` (tsc + next build in node:22-slim) | 7 | ☐ | ☐ |
 | `.githooks/pre-push` | Git hook: runs `scripts/verify-block.ps1 -Mode fast` before a push and stops the push if it does not pass (`core.hooksPath`) | 7 | ☐ | ☐ |
 | `backend/requirements-dev.lock` | Hashed versions of the runtime and dev tools; CI installs from it when it exists | 59 | ☐ | ☐ |
+| `scripts/split-smoke.sh`, `scripts/split_probe.py` | Live check of the split stack with throwaway secrets: refusals, delivery, egress and failure isolation | 61 | ☐ | ☐ |
+| `scripts/live-infra.sh`, `tools/live-infra/compose.yml` | Real Kafka, S3 and Valkey, each cut off and brought back | 63 | ☐ | ☐ |
+| `scripts/k8s-smoke.sh` | Live checks of a test cluster: roles, policies, delivery, autoscaling | 62 | ☐ | ☐ |
+| `scripts/pq-smoke.sh` | Names the TLS group the post-quantum proxy negotiates | — | ☐ | ☐ |
 
 ## Open questions
 
 All V1.1/Could/Should open questions, D1–D6 decisions, CR-20, and CR-21 reconciliation items
-have been resolved and recorded across `docs/sdlc/SDLC-record.md` §C.12 and `docs/adr/README.md`
+have been resolved and recorded across `docs/sdlc/SDLC-record.md` §C.13 and `docs/adr/README.md`
 (ADR-0024..0030). Remaining architectural trade-offs documented for study:
 
 - Schemathesis lives in `tests/integration/api/` (instead of `tests/fuzz/`) to reuse DB/client fixtures; Starlette `405` `Allow` lists only the first matched route's methods.
@@ -211,7 +218,9 @@ have been resolved and recorded across `docs/sdlc/SDLC-record.md` §C.12 and `do
 - V1.1 gaps kept on purpose: no email verification on invitations; dead-lettered expired leases after attempt 10 send no notice; dashboard portal SSR route handlers / `merged()` refactoring remain P3.
 - Dashboard still serves `nginx`-free Next.js distroless behind Caddy (`request_id: null` on Caddy's own 413 body).
 - `webhook_owner` may `SET ROLE` to two BYPASSRLS roles. Why is that no extra access for a role that owns the tables?
-- Who should own the mTLS keys so each non-root container can read only its own (split stack)?
+- Any internal certificate opens a connection to any internal server. What would it take to allow only the worker to call the egress proxy's `/forward`?
+- `pooled_engine` (`db/session.py`) has no overflow. Why can 10 kept connections serve more requests than 5 kept and 10 temporary ones, above all with TLS?
+- The Kafka broker was down and every message still arrived. Which metric or alert would have shown it?
 - Dependabot edits `pyproject.toml`, not the lock files: how should the locks be refreshed?
 
 ## Weak spots

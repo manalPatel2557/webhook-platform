@@ -1,13 +1,43 @@
-# Provisions the webhook-platform namespace, secrets, KEDA helm release, NetworkPolicies,
-# and Kubernetes workloads (NFR-MAIN-04, NFR-SCAL-04, NFR-SEC-10).
+# What the manifests in infra/k8s/base need before they start: namespaces, generated secrets, one
+# mTLS certificate per service, and KEDA (NFR-MAIN-04, NFR-SCAL-04, NFR-SEC-08). The manifests own
+# the workloads and the network policies; scripts/k8s-up.* runs both.
+
+locals {
+  namespace = "webhook-platform" # the manifests name it too
+}
 
 resource "kubernetes_namespace" "platform" {
   metadata {
-    name = var.namespace
+    name = local.namespace
     labels = {
       "app.kubernetes.io/part-of" = "webhook-platform"
+      # NFR-SEC-10: the API server refuses a pod that is root, privileged or keeps capabilities
+      "pod-security.kubernetes.io/enforce" = "restricted"
     }
   }
+}
+
+# ---- secrets: made once, kept in the state ----
+
+resource "random_password" "database" {
+  for_each = toset(["bootstrap", "owner", "app", "worker", "scaler"])
+  length   = 40
+  special  = false # used inside connection URLs
+}
+
+resource "random_password" "cursor_key" {
+  length  = 48
+  special = false
+}
+
+resource "random_bytes" "master_key" {
+  length = 32
+}
+
+locals {
+  db = { for role, p in random_password.database : role => p.result }
+  # KEDA calls from its own namespace, and mounts its certificate (below) at /webhook-pki
+  keda_tls = "sslmode=verify-full&sslrootcert=/webhook-pki/ca.crt&sslcert=/webhook-pki/tls.crt&sslkey=/webhook-pki/tls.key"
 }
 
 resource "kubernetes_secret" "webhook_secrets" {
@@ -17,90 +47,56 @@ resource "kubernetes_secret" "webhook_secrets" {
   }
 
   data = {
-    postgres_user      = var.postgres_user
-    postgres_password  = var.postgres_password
-    owner_database_url = "postgresql+asyncpg://${var.postgres_user}:${var.postgres_password}@postgres:5432/webhooks"
-    app_database_url   = "postgresql+asyncpg://webhook_app:${var.app_password}@postgres:5432/webhooks"
-    worker_database_url = "postgresql+asyncpg://webhook_worker:${var.worker_password}@postgres:5432/webhooks"
-    keda_postgres_dsn  = "postgres://webhook_worker:${var.worker_password}@postgres:5432/webhooks?sslmode=disable"
-    cursor_key         = var.cursor_key
-    master_key         = var.master_key
+    # the bootstrap superuser (ADR-0032): only the postgres pod reads it
+    postgres_password   = local.db["bootstrap"]
+    owner_password      = local.db["owner"]
+    app_password        = local.db["app"]
+    worker_password     = local.db["worker"]
+    scaler_password     = local.db["scaler"]
+    owner_database_url  = "postgresql+asyncpg://webhook_owner:${local.db["owner"]}@postgres:5432/webhooks"
+    app_database_url    = "postgresql+asyncpg://webhook_app:${local.db["app"]}@postgres:5432/webhooks"
+    worker_database_url = "postgresql+asyncpg://webhook_worker:${local.db["worker"]}@postgres:5432/webhooks"
+    keda_postgres_dsn   = "postgres://webhook_scaler:${local.db["scaler"]}@postgres.${local.namespace}.svc:5432/webhooks?${local.keda_tls}"
+    cursor_key          = random_password.cursor_key.result
+    master_key          = coalesce(var.master_key, random_bytes.master_key.base64)
   }
+}
+
+# ---- KEDA ----
+
+resource "kubernetes_namespace" "keda" {
+  count = var.install_keda ? 1 : 0
+  metadata {
+    name = "keda"
+  }
+}
+
+resource "kubernetes_secret" "keda_certificate" {
+  count = var.install_keda ? 1 : 0
+  metadata {
+    name      = "webhook-mtls"
+    namespace = kubernetes_namespace.keda[0].metadata[0].name
+  }
+  data = local.certificates["keda"]
 }
 
 resource "helm_release" "keda" {
-  count            = var.install_keda ? 1 : 0
-  name             = "keda"
-  repository       = "https://kedacore.github.io/charts"
-  chart            = "keda"
-  version          = "2.16.1"
-  namespace        = "keda"
-  create_namespace = true
-}
+  count      = var.install_keda ? 1 : 0
+  name       = "keda"
+  repository = "https://kedacore.github.io/charts"
+  chart      = "keda"
+  version    = "2.16.1"
+  namespace  = kubernetes_namespace.keda[0].metadata[0].name
 
-resource "kubernetes_network_policy" "default_deny_all" {
-  metadata {
-    name      = "default-deny-all"
-    namespace = kubernetes_namespace.platform.metadata[0].name
-  }
-
-  spec {
-    pod_selector {}
-    policy_types = ["Ingress", "Egress"]
-  }
-}
-
-resource "kubernetes_network_policy" "worker_restricted" {
-  metadata {
-    name      = "allow-worker"
-    namespace = kubernetes_namespace.platform.metadata[0].name
-  }
-
-  spec {
-    pod_selector {
-      match_labels = {
-        app = "worker"
+  values = [yamlencode({
+    podSecurityContext = { operator = { runAsNonRoot = true, fsGroup = 1000 } } # may read the key below
+    volumes = {
+      keda = {
+        extraVolumes      = [{ name = "webhook-pki", secret = { secretName = "webhook-mtls", defaultMode = 288 } }] # 0440
+        extraVolumeMounts = [{ name = "webhook-pki", mountPath = "/webhook-pki", readOnly = true }]
       }
     }
-    policy_types = ["Ingress", "Egress"]
+  })]
 
-    ingress {
-      ports {
-        protocol = "TCP"
-        port     = 8001
-      }
-      ports {
-        protocol = "TCP"
-        port     = 9100
-      }
-    }
-
-    egress {
-      to {
-        pod_selector {
-          match_labels = {
-            app = "postgres"
-          }
-        }
-      }
-      ports {
-        protocol = "TCP"
-        port     = 5432
-      }
-    }
-
-    egress {
-      to {
-        pod_selector {
-          match_labels = {
-            app = "egress-proxy"
-          }
-        }
-      }
-      ports {
-        protocol = "TCP"
-        port     = 8444
-      }
-    }
-  }
+  depends_on = [kubernetes_secret.keda_certificate]
 }

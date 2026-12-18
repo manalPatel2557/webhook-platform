@@ -2,15 +2,23 @@
 
 A self-hostable, multi-tenant webhook delivery platform that sends events to customer endpoints reliably and securely, with tenant isolation, so one failing customer cannot slow down the rest.
 
-> **Status:** V1.0 feature-complete (milestones M1–M7). V1.1 (portal, dashboard, roles, refresh tokens, `v2a` signing, rotation, breaker, fair scheduling, bulk replay, notices, audit chain, metrics, rate limits, OpenBao) is written and **not yet verified**. Release evidence: [`docs/release-checklist.md`](docs/release-checklist.md), [`docs/benchmarks.md`](docs/benchmarks.md).
+> **Status:** V1.1 is released (`v1.1.0`): V1.0 plus the portal, dashboard, roles, refresh tokens, `v2a` signing, rotation, breaker, fair scheduling, bulk replay, notices, audit chain, metrics, rate limits and OpenBao. V2 is built and **not yet fully verified or released**: [`docs/V2-IMPLEMENTATION-TRACKER.md`](docs/V2-IMPLEMENTATION-TRACKER.md). Release evidence: [`docs/release-checklist.md`](docs/release-checklist.md), [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## What it does (V1.0)
 
 - Accept events through an API with idempotency keys, and store each event and its delivery jobs in one PostgreSQL transaction.
 - Deliver them with custom asyncio workers: leases with fencing tokens, retry classes over about 3 days, dead-lettering, and a per-endpoint 429 pause.
-- Sign every request with Standard Webhooks HMAC (`v1`); ed25519 (`v2a`) arrives in V1.1.
+- Sign every request with Standard Webhooks HMAC (`v1`); ed25519 (`v2a`) since V1.1.
 - Block SSRF at save time and at send time (pinned IPs, no redirects, no proxies).
 - Isolate tenants with row-level security and composite foreign keys.
+
+## What V2 adds
+
+- Ordered delivery, usage metering and plans, inbound webhooks, JSON transformations.
+- Kafka and S3 destinations, an encrypted S3 archive, and Kafka as an optional job queue.
+- Tracing, post-quantum signatures (ML-DSA-65) and key exchange (X25519MLKEM768).
+- A split stack with mutual TLS and an egress proxy (`docker-compose.split.yml`), and a Kubernetes
+  deployment with autoscaling (`scripts/k8s-up.sh`).
 
 ## Design
 

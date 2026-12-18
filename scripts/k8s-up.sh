@@ -1,23 +1,43 @@
 #!/usr/bin/env sh
-# NFR-MAIN-04: One-command local k3d cluster + OpenTofu/kubectl deployment (free OSS stack).
+# NFR-MAIN-04: one command from nothing to a running k3d cluster: cluster, images, OpenTofu
+# (namespaces, secrets, certificates, KEDA), migrations, workloads. Run it again to deploy the
+# current checkout. Needs docker, k3d, kubectl and tofu (or terraform); run from the repository root.
+# It uses k3d's own kubeconfig file, so your current kubectl context is neither used nor changed.
 set -eu
 
 CLUSTER="${WEBHOOK_K3D_CLUSTER:-webhook-platform}"
+NS=webhook-platform
+TF=$(command -v tofu || command -v terraform) || { echo "install OpenTofu (tofu)" >&2; exit 1; }
 
+running=true
 if ! k3d cluster list "$CLUSTER" >/dev/null 2>&1; then
-  k3d cluster create "$CLUSTER" --agents 1 --wait
+  running=false
+  k3d cluster create "$CLUSTER" --wait --k3s-arg '--disable=traefik@server:0' \
+    --kubeconfig-update-default=false --kubeconfig-switch-context=false
 fi
+KUBECONFIG=$(k3d kubeconfig write "$CLUSTER")
+TF_VAR_kubeconfig_path=$KUBECONFIG
+export KUBECONFIG TF_VAR_kubeconfig_path
 
 docker build -t webhook-platform/backend:local ./backend
-k3d image import webhook-platform/backend:local -c "$CLUSTER"
+docker build -t webhook-platform/dashboard:local ./dashboard
+k3d image import webhook-platform/backend:local webhook-platform/dashboard:local -c "$CLUSTER"
 
-if command -v tofu >/dev/null 2>&1; then
-  tofu -chdir=infra/terraform init -input=false
-  tofu -chdir=infra/terraform apply -auto-approve
-elif command -v terraform >/dev/null 2>&1; then
-  terraform -chdir=infra/terraform init -input=false
-  terraform -chdir=infra/terraform apply -auto-approve
+"$TF" -chdir=infra/terraform init -input=false
+"$TF" -chdir=infra/terraform apply -input=false -auto-approve
+
+manifests=$(mktemp)
+trap 'rm -f "$manifests"' EXIT
+kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/base >"$manifests"
+# the databases and the migrations first: the new code needs the new schema
+kubectl -n "$NS" delete job migrate --ignore-not-found
+kubectl apply -f "$manifests" -l 'tier!=app'
+kubectl -n "$NS" wait --for=condition=complete job/migrate --timeout=300s
+kubectl apply -f "$manifests"
+if $running; then  # the image tag did not change, so say that the image did
+  kubectl -n "$NS" rollout restart deployment -l tier=app
 fi
-
-kubectl apply -k infra/k8s/base
-kubectl -n webhook-platform rollout status deployment/worker --timeout=120s
+for d in $(kubectl -n "$NS" get deployment -o name); do
+  kubectl -n "$NS" rollout status "$d" --timeout=300s
+done
+echo "Running. Open it with:  kubectl --kubeconfig $KUBECONFIG -n $NS port-forward service/caddy 8000:8080"

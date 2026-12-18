@@ -1,9 +1,25 @@
+# The namespace, secrets, certificates and KEDA come from infra/terraform. Some files are shared with
+# Compose and live outside this folder, so build it with:
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/base
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: webhook-platform
 resources:
-  - namespace.yaml
   - datastores.yaml
   - workloads.yaml
+  - frontend.yaml
   - network-policies.yaml
   - keda-scaledobject.yaml
+configMapGenerator:  # names carry a content hash, so a changed file restarts its pods
+  - name: postgres-init
+    files:
+      - ../../postgres/init-roles.sh
+  - name: postgres-hba
+    files:
+      - pg_hba.conf=../../postgres/pg_hba.split.conf
+  - name: caddy
+    files:
+      - Caddyfile=../../caddy/Caddyfile.split
+  - name: dashboard-mtls
+    files:
+      - Caddyfile=../../caddy/Caddyfile.dashboard-mtls

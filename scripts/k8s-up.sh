@@ -8,7 +8,17 @@ set -eu
 
 CLUSTER="${WEBHOOK_K3D_CLUSTER:-webhook-platform}"
 NS=webhook-platform
-command -v tofu >/dev/null || { echo "install OpenTofu (tofu); Terraform cannot read the encrypted state" >&2; exit 1; }
+case "$(uname -s)" in
+  MINGW*|MSYS*)  # Git Bash: Windows may block tofu.exe, so use the tofu of the default WSL distribution
+    tofu() {  # WSLENV hands the variables on by name (/p converts the path), so no value is in a command
+      names=TF_VAR_state_passphrase:TF_VAR_kubeconfig_path/p
+      for v in TF_VAR_master_key TF_VAR_install_keda TF_VAR_backup_age_recipient; do
+        if [ -n "$(printenv "$v")" ]; then names=$names:$v; fi  # WSL would pass an unset one on as empty
+      done
+      MSYS_NO_PATHCONV=1 WSLENV=$names wsl.exe --cd "$(pwd -W)" -e tofu "$@"
+    } ;;
+esac
+tofu version >/dev/null || { echo "install OpenTofu (tofu; on Windows, inside WSL); Terraform cannot read the encrypted state" >&2; exit 1; }
 TF_VAR_state_passphrase=${TF_VAR_state_passphrase:-}
 if [ "${#TF_VAR_state_passphrase}" -lt 16 ]; then  # never print it
   echo "set TF_VAR_state_passphrase (16 characters or more) to the passphrase of the OpenTofu state: docs/operator-guide.md, section 9" >&2
@@ -31,7 +41,7 @@ docker build -t webhook-platform/dashboard:local ./dashboard
 docker build -t webhook-platform/backup:local ./infra/backup
 k3d image import webhook-platform/backend:local webhook-platform/dashboard:local webhook-platform/backup:local -c "$CLUSTER"
 
-tofu -chdir=infra/terraform init -input=false
+tofu -chdir=infra/terraform init -input=false -lockfile=readonly
 tofu -chdir=infra/terraform apply -input=false -auto-approve
 
 manifests=$(mktemp)

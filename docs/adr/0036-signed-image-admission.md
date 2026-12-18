@@ -1,6 +1,6 @@
 # ADR-0036: the cluster refuses unsigned release images
 
-Status: Proposed (18 December 2026). Requirement: NFR-SEC-11. Not yet tried on a cluster.
+Status: Proposed (18 December 2026). Requirement: NFR-SEC-11. Tried on a k3d cluster that day: a signed image is admitted, an unsigned one refused.
 
 ## Context and problem
 

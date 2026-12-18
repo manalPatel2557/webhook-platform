@@ -1,7 +1,7 @@
 name: Dependabot locks
 
 # Dependabot updates backend/pyproject.toml but not the hash-pinned lock files. This regenerates both
-# and commits them to its pull request (NFR-SEC-11).
+# with uv and commits them to its pull request (NFR-SEC-11).
 # resolve may run build code of the new dependency versions, so its token can only read.
 # push can write, so it runs nothing from the pull request: it only commits the two files.
 # CI does not start by itself for that commit, because GITHUB_TOKEN pushed it: choose "Approve workflows
@@ -35,14 +35,19 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
-          python-version: "3.12"  # as in the lock files' headers
-      - name: Install pip-compile
-        run: python -m pip install pip==26.3 pip-tools==7.7.0
-      - name: Regenerate the lock files (the commands in their headers)
+          python-version: "3.12"  # as in backend/Dockerfile and CI
+      - name: Install uv
+        run: python -m pip install uv==0.13.13  # raise by hand: Dependabot does not read this line
+      # uv keeps every version already in the output file unless pyproject.toml now rules it out, so only
+      # the updated package and what it needs can move. Without --universal it resolves for this runner
+      # (Linux, Python 3.12), where the locks are used.
+      - name: Regenerate the lock files
         working-directory: backend
+        env:
+          UV_PYTHON_DOWNLOADS: never  # only the Python set up above
         run: |
-          pip-compile --generate-hashes --output-file=requirements.lock --strip-extras pyproject.toml
-          pip-compile --constraint=requirements.lock --extra=dev --generate-hashes --output-file=requirements-dev.lock --strip-extras pyproject.toml
+          uv pip compile --generate-hashes --output-file=requirements.lock pyproject.toml
+          uv pip compile --constraint=requirements.lock --extra=dev --generate-hashes --output-file=requirements-dev.lock pyproject.toml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: locks

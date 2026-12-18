@@ -46,13 +46,20 @@ async def test_the_first_due_tenant_takes_only_its_share() -> None:
     await run
 
 
-async def test_a_lone_tenant_may_use_every_slot() -> None:
+async def test_a_lone_tenant_leaves_a_tenth_of_the_slots_for_the_next_one() -> None:
+    """NFR-REL-03: all of its sends hang, and another tenant's job still starts at once."""
     service = _Service(["ten_only"])
+    service.claimed["ten_next"] = 0
     dispatcher = Dispatcher(service, max_in_flight=20)  # type: ignore[arg-type]
     stop = asyncio.Event()
     run: Any = asyncio.create_task(dispatcher.run(stop))
     await asyncio.sleep(0.05)
-    assert service.claimed == {"ten_only": 20}
+    assert service.claimed == {"ten_only": 18, "ten_next": 0}
+    service.tenants = ["ten_only", "ten_next"]
+    async with asyncio.timeout(2):
+        while not service.claimed["ten_next"]:  # nothing has been released
+            await asyncio.sleep(0.01)
+    assert service.claimed == {"ten_only": 18, "ten_next": 2}
     stop.set()
     service.release.set()
     await run

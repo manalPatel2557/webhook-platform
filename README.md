@@ -38,7 +38,24 @@ curl http://127.0.0.1:8000/readyz
 The API is on `http://127.0.0.1:8000/v1` (OpenAPI in [`backend/openapi.json`](backend/openapi.json)).
 Back up `master.key` separately from the database: without it no signing secret can be opened.
 Backups, restore and the public tunnel (`--profile tunnel`) are in
-[`docs/operator-guide.md`](docs/operator-guide.md).
+[`docs/operator-guide.md`](docs/operator-guide.md),
+with a [production deployment](docs/operator-guide.md#10-production-deployment) section.
+
+## Known limits
+
+V2 is not released. Open today, with the details behind each link:
+
+- **Tenant isolation on the Kafka queue:** missed its target in the one run measured. The code has changed since; the measurement was [not repeated](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits).
+- **Reliability suite on Kafka:** written for both queues; [open](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) until it passes in CI.
+- **Load:** each load scenario ran once, on one laptop, and was not repeated after later changes. The ingestion and latency targets [were missed](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) there, and the overload that ran a pod out of memory was not run again.
+- **Image admission:** only a Kubernetes release deployment refuses unsigned images; Compose [has no such check](docs/adr/0036-signed-image-admission.md#limits).
+- **OpenBao:** the bundled service is development mode and loses its key on restart; a production set-up is [a proposal only](docs/adr/0038-openbao-in-the-split-stack.md).
+- **Restores:** a restore with the real, offline keys [has not been done](docs/release-checklist.md), nor one from a split-stack or cluster backup.
+- **TLS for your domain:** [not included](docs/operator-guide.md#tls-and-the-domain); Caddy serves plain HTTP behind whatever ends TLS.
+- **Alerts:** metrics and a dashboard, but [no alert rules](docs/operator-guide.md#what-to-watch).
+- **Split stack:** [no email notices, tracing or OpenBao](docs/operator-guide.md#7-split-stack-adr-0029-adr-0033); Kafka destinations are refused.
+- **Kubernetes:** [no email, tracing, Prometheus, Kafka or S3](docs/operator-guide.md#9-kubernetes-adr-0030-adr-0034), and pods may resolve public names ([ADR-0037](docs/adr/0037-cluster-only-dns.md), proposed).
+- **Bodies above the limit:** always refused, but a client still sending may see a closed connection [instead of the 413](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits).
 
 ## Running the checks
 

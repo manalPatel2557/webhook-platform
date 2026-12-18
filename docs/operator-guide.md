@@ -382,3 +382,120 @@ ones. Set-up and order of deployment: [ADR-0036](adr/0036-signed-image-admission
 yet tried). The backup image is
 published and signed too. For the marker pod above, use its reference from `release.yaml` and leave out
 `imagePullPolicy`.
+
+## 10. Production deployment
+
+V2 is not released and not declared ready for production: read the open gates in the
+[tracker](V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) first. This section puts the steps in
+order and links to the sections above for the details. No real deployment exists yet, so nothing here has been tried
+as a whole.
+
+### Before you start
+
+- A Linux host with Docker and Compose for `docker-compose.yml`, or a cluster (section 9). Two of the
+  split stack's limits matter here: no failure notices by email, and no OpenBao (section 7).
+- A domain, and something that ends TLS for it (below).
+- An SMTP server: set `WEBHOOK_SMTP_*`. The default, Mailpit, only catches mail for development.
+- Storage on another machine or an external drive for backups, and a password manager for the keys.
+- `.env` from `.env.example`, with every `change-me` value replaced and `WEBHOOK_DEV_MODE=false`. Set
+  `WEBHOOK_PUBLIC_URL` to the `https://` address users open: portal links and passkeys depend on it.
+
+### Keys to create and back up
+
+Keep each one apart from the database backups and from the others.
+
+| Key | Create it | If it is lost |
+| --- | --- | --- |
+| Master key (`master.key`) | The `python -c` command in `.env.example`; on Kubernetes OpenTofu makes it | Every signing secret must be replaced (section 2) |
+| age private key | `age-keygen`, on another machine (section 1) | No backup can be read |
+| OpenTofu passphrase and `terraform.tfstate`, Kubernetes only | `openssl rand -base64 32` (section 9) | New passwords and a new master key, unless you saved the old one |
+
+### TLS and the domain
+
+Caddy does **not** get a certificate for your domain. In `infra/caddy/Caddyfile` it listens on plain HTTP with
+`auto_https off`, and Compose publishes it on `127.0.0.1:8000` only. TLS must end in front of it. The
+bundled `--profile tunnel` is a demo: its address is random and changes on every restart (section 4).
+
+Whatever ends TLS for your domain must:
+
+- forward to `127.0.0.1:8000`, and leave no other way in: PostgreSQL, Mailpit, Grafana, Jaeger, Kafka and the
+  S3 store are published on localhost only; keep them there;
+- **set `CF-Connecting-IP` to the client's address, replacing any value the client sent.** Caddy trusts this
+  header from private addresses. Without it, every client shares one per-IP rate limit; passed
+  through unchanged, a client can choose its own address. Cloudflare sets it.
+
+Caddy already sends `Strict-Transport-Security` for a year, subdomains included, so be sure that HTTPS works on them all.
+Sign-in cookies are `Secure`: the dashboard needs HTTPS at any address other than localhost.
+
+### OpenBao
+
+The OpenBao service in `docker-compose.yml` runs in **development mode**: plain HTTP, in memory, unsealed by itself with
+a root token from `.env`. A restart loses the key, and with it every secret it wrapped. Do not use it in
+production. Use the master key file (`WEBHOOK_KEY_PROVIDER=local`). What a production OpenBao would need is
+proposed, not built, in [ADR-0038](adr/0038-openbao-in-the-split-stack.md).
+
+### Off-site backups and the restore drill
+
+1. Set up section 1 and wait for `backup written:` in `docker compose logs backup`.
+2. Run the drill before going live and before each release: both parts of "Restore test before each
+   release" in section 1. The second part is the one that counts here: the newest **off-site** file, the
+   **offline** age key and the **backed-up copy** of the master key.
+3. Write down the date and how long it took (target: 1 hour). This real-keys restore has not been done yet
+   ([release checklist](release-checklist.md)).
+
+On Kubernetes follow "Backups in the cluster" in section 9. No restore from a cluster or split-stack backup has been tried.
+
+### What to watch
+
+`--profile observability` runs Prometheus and a Grafana dashboard for the main stack. **No alert rules and no
+alert manager are included:** add your own. The worker and API export these metrics:
+
+| Watch | Metric | Alert when |
+| --- | --- | --- |
+| Processes | `up` (Prometheus' own) | A target is down |
+| Delivery lag | `webhooks_delivery_lag_seconds` | p95 stays above 1 s, the NFR-PERF-03 target for healthy endpoints. Retries count too, so slow or failing endpoints raise it |
+| Queue | `webhooks_queue_jobs{status}` | `pending` keeps growing: too few workers, or none |
+| Failures | `webhooks_delivery_attempts_total{result,error_class}` | The share of `failure` jumps. `key_unavailable` should always be 0: the key that wrapped a secret is not loaded |
+| Endpoints | `webhooks_endpoint_breakers{state}` | `open` jumps: many receivers fail at once, so suspect your own network first |
+| Receivers | `webhooks_delivery_attempt_seconds` | For diagnosis: slow receivers hold send slots |
+| API | `webhooks_http_requests_total{route,status}`, `webhooks_http_request_seconds{route}` | 5xx answers, or a rising p95 |
+
+Not in any metric, so check them another way:
+
+- **Refused requests.** The 503 of `WEBHOOK_MAX_IN_FLIGHT_REQUESTS` and the 429 of the rate limits are answered
+  before the request is counted. The first logs `too many requests in flight; request refused`.
+- **Backups:** the age of the newest file in `BACKUP_OFFSITE_DIR`.
+- **Readiness:** `/readyz` through Caddy names the dependency that is missing.
+- **Disk space**, and the **one-year certificates** of the split stack and the cluster (sections 7 and 9).
+- **Audit chain:** `verify-audit` (section 3).
+
+### Upgrade and rollback
+
+1. Read the changes, then take a backup: `docker compose --profile backup run --rm --no-deps backup sh /backup/backup.sh`.
+2. Check out the new tag and run `docker compose up -d --build`. The `migrate` service runs
+   `alembic upgrade head` and exits; the API, worker and partition service start only if it succeeded.
+   Expect a short interruption. Jobs stay in PostgreSQL and go on afterwards.
+3. Check `/readyz`, `docker compose ps` and the queue.
+
+On Kubernetes, `scripts/k8s-up.sh` deploys the current checkout when it is run again.
+
+**Migrations only go forward;** there is no downgrade.
+
+- **The release has no new migration:** check out the previous tag and run step 2 again.
+- **It has one:** older code on a newer schema is not tested, so prefer fixing forward. Otherwise stop the stack with
+  `docker compose --profile backup down` (without `-v`, which would delete its volumes), check out the
+  previous tag, and restore the backup of step 1 into a stack with a new name, as in step 3 of "Upgrading an older volume" (section 1).
+  Everything accepted after that backup is lost.
+
+### Release process
+
+1. Complete [`docs/release-checklist.md`](release-checklist.md) on the release commit, restore drill included.
+2. Tag it `v*` and push the tag. Restrict who may create such tags: the admission policy trusts
+   images signed from them.
+3. `release.yml` builds the backend, dashboard and backup images, pushes them to GHCR, attaches an SBOM, and signs and verifies
+   them with cosign. Then it writes their digests into `infra/k8s/overlays/release` and uploads the
+   result as the `release-manifests` artifact, kept for 30 days. Nothing is committed, so save the artifact.
+4. Deploy from that artifact, in the order of [ADR-0036](adr/0036-signed-image-admission.md):
+   policy-controller, `admission-policy.yaml`, then `release.yaml`. The cluster then refuses unsigned images under our names.
+
+Compose builds its images locally and has no such check.

@@ -65,4 +65,6 @@ Deploy in this order, from the `release-manifests` artifact, after `tofu apply`:
 - Any ref is accepted, as in `release.yml`: that workflow signs on `main` and on `v*` tags.
 - Whoever may edit the namespace's labels or the policy can switch the check off.
 - cosign's newer bundle format holds signatures the controller may not read (its documentation lists
-  attestations only). Try this policy again before moving `cosign-installer` to a cosign that uses it by default.
+  attestations only). cosign v3 uses it by default, so `release.yml` pins `cosign-release` to v2,
+  whatever the version of `cosign-installer`. Dependabot does not update that pin: raise it by hand
+  for v2 security fixes, and try this policy again before moving it to v3.

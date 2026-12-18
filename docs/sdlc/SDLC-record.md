@@ -66,7 +66,7 @@ Manal Patel · compiled 10 December 2026
   - [C.10 Architecture decision records](#c10-architecture-decision-records)
   - [C.11 Design sign-off](#c11-design-sign-off)
   - [C.12 Design review log](#c12-design-review-log)
-  - [C.13 Post-V1.0 change requests and V2 addendum](#c13-post-v10-change-requests--v2-baseline-addendum-cr-20-to-cr-24-ds-16ds-115)
+  - [C.13 Post-V1.0 change requests and V2 addendum](#c13-post-v10-change-requests--v2-baseline-addendum-cr-20-to-cr-25-ds-16ds-115)
 
 ---
 
@@ -4255,7 +4255,7 @@ A final AI-assisted review (ChatGPT, rated 9/10, "ready to code") found no new d
 
 The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the design phase is complete (section 11).
 
-### C.13 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20 to CR-24, DS-1.6..DS-1.15)
+### C.13 Post-V1.0 Change Requests & V2 Baseline Addendum (CR-20 to CR-25, DS-1.6..DS-1.15)
 
 - **CR-20 (`FR-INB-03`):** Inbound deduplication keys by signed sender message ID when the inbound scheme signs one, or by SHA-256 of the raw request body when the scheme signs only the body (`hmac_sha256`, valid within the 24 h idempotency window; operators should prefer timestamped schemes).
 - **CR-21 (Design-record reconciliation from V1 implementation, D5):**
@@ -4265,6 +4265,7 @@ The design baseline is now **DS-1.5** for requirements baseline RB-1.4, and the 
 - **CR-22 (C.5.4, ADR-0032; accepted by the author, 18 December 2026):** PostgreSQL is initialised by a separate superuser, `webhook_bootstrap`; `webhook_owner` is a plain role, and `webhook_backup` (NOLOGIN, `BYPASSRLS`, `pg_read_all_data`) is what `pg_dump` runs as. Reason: PostgreSQL 16 cannot remove `SUPERUSER` from its bootstrap role, so the V2 Compose stack did not start on an empty volume. No requirement changes; NFR-SEC-03 ("migrations run under a separate owner role") now holds with an owner that is not a superuser.
 - **CR-23 (FR-BIL-01, NFR-PERF-07; accepted by the author, 18 December 2026):** migration `0020` adds `daily_usage.shard` (0 to 15) and makes the primary key `(tenant_id, usage_date, shard)`. Writers add to a random shard and readers sum them, because every accepted message and every recorded attempt queued on one row. No requirement changes.
 - **CR-24 (C.5.4, NFR-SCAL-04, ADR-0034; accepted by the author, 18 December 2026):** migration `0021` adds `lookup.due_job_count(max_n)` and the login role `webhook_scaler`, which may execute it and read no table. The autoscaler could not count jobs under forced RLS. No requirement changes.
+- **CR-25 (FR-APP-03, FR-DEL-15, FR-TRN-01, FR-DST-01, FR-DST-02, FR-INB-01, FR-INB-02, FR-BIL-01 to FR-BIL-03, FR-SEC-05, FR-LOG-01, FR-LOG-03, FR-LOG-04; accepted by the author, 19 December 2026):** the dashboard gets controls for V2 features that had only API routes: event types and their JSON schema, endpoint destination kinds (`http`, `s3`, `kafka`) with ordered delivery and transform templates, inbound sources, usage and plan, the tenant's payload encryption setting, and message detail with single replay and a bulk-replay task that refreshes itself. Reason: these features could be used only through the API. Dashboard only: no backend, API, schema or migration change. Tenant deletion stays API-only. No requirement changes.
 - **Design correction to S8 (ADR-0033, V2-VERIFY-03, 18 December 2026; no requirement changes):** as first built, only the worker-to-egress-proxy hop used mTLS, every container mounted all keys including the CA's, the services could not read them, no service on the internal network could resolve a public name (so no endpoint with a host name could be saved or delivered to), and the stack had no `partitions` service. `docker-compose.split.yml` now meets NFR-SEC-08 on every hop; `scripts/split-smoke.sh` is the S8 exit check (mTLS refusal, direct worker egress fails, failure isolation).
 - **Design correction to S5 (NFR-SEC-09, 18 December 2026; no requirement changes):** as first built, the `pq-tls` proxy issued no certificate, so every TLS handshake failed. `scripts/pq-smoke.sh` is the TLS test that names the negotiated group.
 - **Design corrections to S6, S7 and S9 (ADR-0034, ADR-0035, 18 December 2026; no requirement changes):** see those ADRs. State and open gates: `docs/V2-IMPLEMENTATION-TRACKER.md`.

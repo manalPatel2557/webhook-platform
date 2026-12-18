@@ -1,6 +1,7 @@
 "use client";
 import { use, useState } from "react";
 import EndpointForm from "../../endpoint-form";
+import InboundSources from "../../inbound-sources";
 import Nav from "../../nav";
 import { api } from "@/lib/api";
 import { canWrite } from "@/lib/role";
@@ -38,6 +39,8 @@ export default function AppPage({ params }: { params: Promise<{ app: string }> }
             ))}
           </tbody>
         </table>
+
+        <InboundSources app={app} writer={writer} />
 
         <h2>Customer portal</h2>
         <div className="card">

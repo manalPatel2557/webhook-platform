@@ -105,3 +105,21 @@ export function endpointPatch(form: FormData, current: { url: string; transform:
     ...jsonChange(form, "transform", "Transform", current.transform),
   };
 }
+
+type Source = { event_type: string };
+
+/** Create body, or the patch of `current` (FR-INB-01, FR-INB-02). An empty secret is left out:
+ * the API makes one on create and keeps the old one on a patch. An unchanged event type is left
+ * out of a patch, so a source whose type was archived can still be edited. */
+export function inboundSource(form: FormData, current?: Source): Json {
+  const scheme = text(form, "scheme");
+  const eventType = text(form, "event_type");
+  const secret = String(form.get("secret") ?? "");
+  return {
+    name: text(form, "name"),
+    ...(eventType === current?.event_type ? {} : { event_type: eventType }),
+    scheme,
+    ...(scheme === "hmac_sha256" ? { header_name: text(form, "header_name"), encoding: text(form, "encoding") } : {}),
+    ...(secret ? { secret } : {}),
+  };
+}

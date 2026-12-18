@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { endpointPatch, eventTypePatch, newEndpoint, newEventType, parseJsonObject, showJson } from "./forms.ts";
+import { endpointPatch, eventTypePatch, inboundSource, newEndpoint, newEventType, parseJsonObject, showJson } from "./forms.ts";
 
 function form(fields) {
   const data = new FormData();
@@ -71,4 +71,19 @@ test("endpointPatch sends the url and the transform only when they changed", () 
   // kafka: the form has no url field
   assert.deepEqual(endpointPatch(form({ filters: "x.y", transform: "" }), { url: "kafka://k/t", transform: null }),
     { filters: ["x.y"], ordered: false });
+});
+
+test("inboundSource: header and encoding only with hmac_sha256, secret only when typed", () => {
+  const fields = { name: "Stripe", event_type: "invoice.paid", scheme: "standard_v1", secret: "" };
+  assert.deepEqual(inboundSource(form(fields)), { name: "Stripe", event_type: "invoice.paid", scheme: "standard_v1" });
+  assert.deepEqual(
+    inboundSource(form({ ...fields, scheme: "hmac_sha256", header_name: "x-signature", encoding: "hex", secret: " s " })),
+    { name: "Stripe", event_type: "invoice.paid", scheme: "hmac_sha256", header_name: "x-signature", encoding: "hex", secret: " s " },
+  );
+});
+
+test("inboundSource: a patch leaves out an unchanged event type", () => {
+  const fields = { name: "New name", event_type: "invoice.paid", scheme: "standard_v1", secret: "" };
+  assert.deepEqual(inboundSource(form(fields), { event_type: "invoice.paid" }), { name: "New name", scheme: "standard_v1" });
+  assert.equal(inboundSource(form(fields), { event_type: "a.b" }).event_type, "invoice.paid");
 });

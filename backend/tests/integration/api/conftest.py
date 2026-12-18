@@ -48,14 +48,17 @@ def clock() -> MovableClock:
 
 
 @pytest.fixture
-def client(
-    database: None, monkeypatch: pytest.MonkeyPatch, clock: MovableClock, tmp_path: Path
-) -> Iterator[TestClient]:
+def api_env(database: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The settings the API needs to start, with a master key of its own."""
     monkeypatch.setenv("WEBHOOK_APP_DATABASE_URL", _url("APP", "webhooks_test"))
     monkeypatch.setenv("WEBHOOK_CURSOR_KEY", "test-cursor-key-" + "x" * 32)
     master_key = tmp_path / "master.key"
     master_key.write_text(base64.b64encode(os.urandom(32)).decode())
     monkeypatch.setenv("WEBHOOK_MASTER_KEY_FILE", str(master_key))
+
+
+@pytest.fixture
+def client(api_env: None, clock: MovableClock) -> Iterator[TestClient]:
     # the with block runs the lifespan: engine and services
     with TestClient(create_app(clock, fake_resolve)) as client:
         yield client

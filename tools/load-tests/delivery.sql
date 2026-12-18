@@ -1,10 +1,10 @@
 -- Delivery figures for a benchmark run (NFR-PERF-03, NFR-PERF-06), measured from the database
--- because V1.0 has no metrics (CR-05). Run as the owner, with the run's start time:
---   docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks \
+-- because V1.0 has no metrics (CR-05). Run as the bootstrap superuser (RLS binds the owner), with the run's start time:
+--   docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks \
 --     -v since="2026-12-14 15:00:00+00" < tools/load-tests/delivery.sql
 -- queue latency: message accepted -> first attempt started (per job, i.e. per endpoint)
 -- HTTP latency: the attempt's request time as the worker measured it (latency_ms)
--- Optional: -v tenant=ten_... filters to one tenant (needed where the owner role bypasses RLS).
+-- Optional: -v tenant=ten_... filters to one tenant (the bootstrap role bypasses RLS).
 \if :{?tenant}
 \else
 \set tenant ''

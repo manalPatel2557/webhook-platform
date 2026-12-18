@@ -66,6 +66,8 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 56 | The three Could items: JSON Schema (Draft 2020-12) with the `jsonschema` library, `check_schema`, `iter_errors` and why remote `$ref` is refused; sealing a JSON object of header values and showing only the names; per-tenant encryption at rest of message bodies with a data key per message, associated data binding a ciphertext to its row, and a CHECK that knows the 16-byte GCM tag; finding an unnamed constraint through `pg_constraint` in a `DO` block | `migrations/versions/0010_could_items.py`, `services/json_schema.py`, `services/ingestion.py`, `services/delivery.py`, `services/logs.py`, `api/schemas/endpoints.py` | ☐ | ☐ | |
 | 57 | Testing without running: reading the code a test touches before writing it; catalog tests that compare `pg_policies` to a list; forcing a race with a held row lock and a second connection; Node's built-in test runner with type stripping (`node --test`, no Jest) | `tests/integration/db/test_rls_and_lookups.py`, `tests/integration/db/test_queue.py`, `dashboard/lib/api.test.mjs` | ☐ | ☐ | |
 | 58 | S1 & defect 1: cookie deletion needs the same `path` it was set with, Node `mock.module` + `registerHooks` for extensionless `next/headers`; allowlisted, redacted response headers (`FR-LOG-07`); Toxiproxy fault injection (`NFR-REL-01, 02`); Debian 13 distroless Python 3.12 + Node 22 images (`NFR-SEC-10`); hashed `requirements.lock`, Syft SBOM, cosign, OWASP ZAP API scan (`NFR-SEC-11, 12`) | `dashboard/lib/session.ts`, `dashboard/lib/session.test.mjs`, `migrations/versions/0011_response_headers_safe.py`, `security/redaction.py`, `backend/Dockerfile`, `dashboard/Dockerfile`, `docker-compose.chaos.yml`, `.github/workflows/release.yml`, `.github/workflows/security.yml` | ☐ | ☐ | |
+| 59 | Verification and lock files: hashed locks (`--require-hashes --no-deps`), a dev lock constrained by the runtime lock; why a skipped test is not a pass; what a fake proves and what only a real service proves; why PostgreSQL's bootstrap user must stay a superuser | `backend/requirements.lock`, `backend/requirements-dev.lock`, `infra/postgres/init-roles.sh`, `.github/workflows/ci.yml` | ☐ | ☐ | |
+| 60 | A plain database owner: role attributes are never inherited but privileges are (`WITH INHERIT`, `SET`); `ALTER FUNCTION ... OWNER TO` needs membership and the new owner's CREATE on the schema; `FORCE ROW LEVEL SECURITY` also stops `pg_dump`; `ALTER DEFAULT PRIVILEGES` during a restore; idempotent role scripts with `\gexec` | `infra/postgres/init-roles.sh`, `infra/backup/backup.sh`, `infra/backup/restore.sh`, `tests/integration/db/test_schema_and_grants.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -85,7 +87,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `backend/src/webhooks/domain/fingerprint.py` | RFC 8785 + SHA-256 idempotency fingerprint (DR-06) | 13, 14 | ☐ | ☐ |
 | `backend/src/webhooks/security/signing.py` | Standard Webhooks `v1` header (FR-DEL-01, FR-SEC-04) | 14 | ☐ | ☐ |
 | `backend/src/webhooks/domain/ports.py` | `UnitOfWork` and `KeyProvider` Protocols (C.3) | 2, 10 | ☐ | ☐ |
-| `infra/postgres/init-roles.sh` | Creates `webhook_app`, `webhook_worker`, `webhook_lookup` (C.5.4) | 9, 16 | ☐ | ☐ |
+| `infra/postgres/init-roles.sh` | Creates the owner, app, worker, lookup and backup roles as the bootstrap superuser (C.5.4, ADR-0032) | 9, 16, 60 | ☐ | ☐ |
 | `backend/migrations/env.py` | Runs migrations as the owner role | 17 | ☐ | ☐ |
 | `backend/migrations/versions/0001_schema_and_grants.py` | 15 tables, 11 indexes, DB-16 grants | 15, 16 | ☐ | ☐ |
 | `backend/migrations/versions/0002_rls_and_lookup_functions.py` | RLS on 12 tenant tables; 5 hardened lookup functions | 18, 19 | ☐ | ☐ |
@@ -196,6 +198,7 @@ More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking a
 | `.githooks/pre-push` | Git hook: runs `scripts/verify-block.ps1 -Mode fast` before a push and stops the push if it does not pass (`core.hooksPath`) | 7 | ☐ | ☐ |
 | `.github/workflows/ci.yml` | CI in three jobs: `fast` (lint, types, import contracts, openapi sync, unit + security tests, no database), `integration` (PostgreSQL, whole suite, coverage gate; only after `fast`), `dashboard` (tsc + next build in node:22-slim) | 7 | ☐ | ☐ |
 | `.githooks/pre-push` | Git hook: runs `scripts/verify-block.ps1 -Mode fast` before a push and stops the push if it does not pass (`core.hooksPath`) | 7 | ☐ | ☐ |
+| `backend/requirements-dev.lock` | Hashed versions of the runtime and dev tools; CI installs from it when it exists | 59 | ☐ | ☐ |
 
 ## Open questions
 
@@ -207,6 +210,9 @@ have been resolved and recorded across `docs/sdlc/SDLC-record.md` §C.12 and `do
 - Retention deletes only finished jobs; retrying jobs past retention keep their message until finished (or exported to S3 archives when enabled).
 - V1.1 gaps kept on purpose: no email verification on invitations; dead-lettered expired leases after attempt 10 send no notice; dashboard portal SSR route handlers / `merged()` refactoring remain P3.
 - Dashboard still serves `nginx`-free Next.js distroless behind Caddy (`request_id: null` on Caddy's own 413 body).
+- `webhook_owner` may `SET ROLE` to two BYPASSRLS roles. Why is that no extra access for a role that owns the tables?
+- Who should own the mTLS keys so each non-root container can read only its own (split stack)?
+- Dependabot edits `pyproject.toml`, not the lock files: how should the locks be refreshed?
 
 ## Weak spots
 

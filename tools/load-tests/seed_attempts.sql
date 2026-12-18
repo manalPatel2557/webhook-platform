@@ -1,8 +1,8 @@
 -- Dataset for the list benchmark (NFR-PERF-04; the design calls it seed_10m.py, a psql script is
 -- enough): MESSAGES messages in the given tenant's first application, one succeeded job per
 -- endpoint each, one attempt per job. Two endpoints and 500,000 messages give 1M attempts.
--- Throwaway benchmark stacks only. Run as the owner (bypasses RLS):
---   docker compose -p whbench exec -T postgres psql -U webhook_owner -d webhooks \
+-- Throwaway benchmark stacks only. Run as the bootstrap superuser (bypasses RLS):
+--   docker compose -p whbench exec -T postgres psql -U webhook_bootstrap -d webhooks \
 --     -v tenant=ten_... -v messages=500000 < tools/load-tests/seed_attempts.sql
 -- Rows are spread over today so they land in today's attempt partition.
 \set ON_ERROR_STOP on

@@ -79,15 +79,17 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_DB: webhooks
-          POSTGRES_USER: webhook_owner
-          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_USER: webhook_bootstrap
+          POSTGRES_PASSWORD: ci-bootstrap
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U webhook_owner -d webhooks"
+          --health-cmd "pg_isready -U webhook_bootstrap -d webhooks"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       # throwaway passwords for the CI-only database
+      # tests only: seeds rows across tenants, which RLS refuses every other role
+      WEBHOOK_BOOTSTRAP_DATABASE_URL: postgresql+asyncpg://webhook_bootstrap:ci-bootstrap@localhost:5432/webhooks
       WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:ci-owner@localhost:5432/webhooks
       WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app:ci-app@localhost:5432/webhooks
       WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker:ci-worker@localhost:5432/webhooks
@@ -114,9 +116,10 @@ jobs:
         run: sh ../infra/postgres/init-roles.sh
         env:
           PGHOST: localhost
-          PGPASSWORD: ci-owner
-          POSTGRES_USER: webhook_owner
+          PGPASSWORD: ci-bootstrap
+          POSTGRES_USER: webhook_bootstrap
           POSTGRES_DB: webhooks
+          WEBHOOK_OWNER_PASSWORD: ci-owner
           WEBHOOK_APP_PASSWORD: ci-app
           WEBHOOK_WORKER_PASSWORD: ci-worker
       # the whole suite, so the coverage gate sees unit and integration tests together

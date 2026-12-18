@@ -36,7 +36,7 @@ def _create(client: TestClient, headers: Headers, name: str = "Shop", **extra: s
 
 def _as_owner(sql: str, *args: str) -> None:
     async def run() -> None:
-        conn = await asyncpg.connect(_url("OWNER", "webhooks_test").replace("+asyncpg", ""))
+        conn = await asyncpg.connect(_url("BOOTSTRAP", "webhooks_test").replace("+asyncpg", ""))
         try:
             await conn.execute(sql, *args)
         finally:

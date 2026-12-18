@@ -39,10 +39,14 @@ NFR-OBS-02 (JSON logs). Since V1.1: dashboard type check, unit tests (`npm test`
 integration job uploads `junit.xml` and `coverage.xml`. The same checks run locally with
 `scripts/verify-block.ps1 -Mode release -AllowInstall`.
 
-## V2 verification (S4–S10, pending Claude Code execution)
+## V2 verification (S4–S10)
+
+State on 18 December 2026 (V2-VERIFY-02): items 1 to 3 pass, including the Compose stack on a fresh volume
+(ADR-0032). Item 4: only the split mTLS stack was tried; it starts once each service can read its key, which
+`scripts/gen-mtls-certs.py` does not arrange yet. The rest of item 4 and item 5 were not run.
 
 1. Regenerate `backend/requirements.lock` and `backend/requirements-dev.lock` (adds `opentelemetry-*`, `aiokafka`) and `backend/openapi.json` (`make openapi`).
-2. Run `scripts/verify-block.ps1 -Mode release -AllowInstall` (ruff, strict mypy, 7 import-linter contracts, pytest with PostgreSQL + Redis + Chaos, contract verifiers for `v1`, `v2a`, `mldsa65`).
+2. Run `scripts/verify-block.ps1 -Mode release -AllowInstall` (ruff, strict mypy, 7 import-linter contracts, pytest with PostgreSQL + Redis + Chaos, contract verifiers for `v1` only; run the `v2a` and `mldsa65` steps of `contract.yml` separately).
 3. Verify `tests/contract/verify_mldsa65.mjs` (Node >=24.7) and `tests/contract/mldsa65/verify.go` (Go 1.25 + `cloudflare/circl`).
 4. Smoke test Caddy PQ TLS (`--profile pq-tls`, `curves x25519mlkem768`), tracing (`--profile tracing`), SeaweedFS S3 archive + `cli/admin.py fetch-archive` (`--profile storage`), Kafka outbox (`--profile kafka`), and split mTLS stack (`scripts/gen-mtls-certs.py` + `docker-compose.split.yml`).
 5. Validate Kubernetes manifests (`kubectl apply --dry-run=client -k infra/k8s/base`), OpenTofu (`tofu -chdir=infra/terraform validate`), and export V2 benchmark metrics (`tools/load-tests/run-v2-bench.sh` -> `docs/benchmarks-v2.md`).

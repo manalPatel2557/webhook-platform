@@ -14,7 +14,7 @@ A self-hostable, multi-tenant webhook delivery platform that sends events to cus
 
 ## Design
 
-Everything is planned before it is coded: [`docs/sdlc/SDLC-record.md`](docs/sdlc/SDLC-record.md) holds the planning record, the requirements baseline (RB-1.4) and the design (DS-1.5): database, state machine, UML, API specification, STRIDE threat model and ADRs.
+Everything is planned before it is coded: [`docs/sdlc/SDLC-record.md`](docs/sdlc/SDLC-record.md) holds the planning record, the requirements baseline (RB-1.6) and the design (DS-1.5): database, state machine, UML, API specification, STRIDE threat model and ADRs.
 
 ## Run it
 

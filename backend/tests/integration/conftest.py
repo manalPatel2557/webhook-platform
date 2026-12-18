@@ -1,9 +1,9 @@
 """Real-PostgreSQL fixtures (design C.5.9).
 
-The session builds a fresh `webhooks_test` database and migrates it as the owner. Tests then
-connect as `webhook_app` and `webhook_worker` themselves, never as the owner, so a missing
-grant fails a test rather than production. Without the database URLs the tests are skipped
-locally and fail in CI.
+The session builds a fresh `webhooks_test` database and migrates it as the plain owner role.
+Tests then connect as `webhook_app` and `webhook_worker` themselves, never as the owner, so a
+missing grant fails a test rather than production. Without the database URLs the tests are
+skipped locally and fail in CI.
 """
 
 import asyncio
@@ -21,7 +21,7 @@ from alembic.config import Config
 from webhooks.core.ids import new_id
 
 _BACKEND = Path(__file__).parents[2]
-_ROLES = ("OWNER", "APP", "WORKER")
+_ROLES = ("BOOTSTRAP", "OWNER", "APP", "WORKER")
 
 
 def _url(role: str, database: str) -> str:
@@ -32,7 +32,7 @@ def _url(role: str, database: str) -> str:
 async def _recreate(admin_url: str) -> None:
     conn = await asyncpg.connect(admin_url.replace("+asyncpg", ""))
     await conn.execute("DROP DATABASE IF EXISTS webhooks_test WITH (FORCE)")
-    await conn.execute("CREATE DATABASE webhooks_test")
+    await conn.execute("CREATE DATABASE webhooks_test OWNER webhook_owner")
     await conn.close()
 
 
@@ -40,9 +40,9 @@ async def _recreate(admin_url: str) -> None:
 def database() -> None:
     if not all(os.environ.get(f"WEBHOOK_{r}_DATABASE_URL") for r in _ROLES):
         if os.environ.get("CI"):
-            pytest.fail("CI must set WEBHOOK_OWNER/APP/WORKER_DATABASE_URL")
+            pytest.fail("CI must set WEBHOOK_BOOTSTRAP/OWNER/APP/WORKER_DATABASE_URL")
         pytest.skip("no PostgreSQL configured")
-    asyncio.run(_recreate(os.environ["WEBHOOK_OWNER_DATABASE_URL"]))
+    asyncio.run(_recreate(os.environ["WEBHOOK_BOOTSTRAP_DATABASE_URL"]))
     config = Config(str(_BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(_BACKEND / "migrations"))
     config.set_main_option("sqlalchemy.url", _url("OWNER", "webhooks_test"))
@@ -55,6 +55,15 @@ async def _connect(role: str) -> asyncpg.Connection:
 
 @pytest.fixture
 async def owner(database: None) -> AsyncIterator[asyncpg.Connection]:
+    """Seeds and inspects rows across tenants, so it is the bootstrap superuser, which no
+    deployed service uses. `plain_owner` is the real webhook_owner."""
+    conn = await _connect("BOOTSTRAP")
+    yield conn
+    await conn.close()
+
+
+@pytest.fixture
+async def plain_owner(database: None) -> AsyncIterator[asyncpg.Connection]:
     conn = await _connect("OWNER")
     yield conn
     await conn.close()

@@ -60,7 +60,7 @@ export default function AppPage({ params }: { params: Promise<{ app: string }> }
           <tbody>
             {messages.data?.data.map((m) => (
               <tr key={m.id}>
-                <td><code>{m.id}</code></td><td>{m.event_type}</td><td>{m.status}</td>
+                <td><a href={`/apps/${app}/messages/${m.id}`}><code>{m.id}</code></a></td><td>{m.event_type}</td><td>{m.status}</td>
                 <td>{m.body_size} B</td><td>{new Date(m.created_at).toLocaleString()}</td>
               </tr>
             ))}

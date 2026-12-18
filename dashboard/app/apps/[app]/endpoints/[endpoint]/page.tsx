@@ -13,7 +13,7 @@ export default function EndpointPage({ params }: { params: Promise<{ app: string
     <>
       <Nav />
       <main>
-        <EndpointView app={app} endpoint={endpoint} call={api} writer={writer}
+        <EndpointView app={app} endpoint={endpoint} call={api} writer={writer} pollTasks
           stream={`/api/proxy/apps/${app}/endpoints/${endpoint}/attempts/stream`} />
       </main>
     </>

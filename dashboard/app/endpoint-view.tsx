@@ -3,8 +3,11 @@
 // replay. Used by the dashboard (through /api/proxy) and the customer portal (cookie and CSRF
 // token): `call`. `stream` is the Server-Sent Events URL of its attempts (FR-LOG-05).
 // `writer` is false for a viewer, who sees no controls; a portal session may write.
+// `pollTasks` is off in the portal: the API refuses it /v1/replay-tasks, which names no application.
 import { FormEvent, useEffect, useState } from "react";
+import type { ApiError } from "@/lib/api";
 import { endpointPatch, showJson, type Json } from "@/lib/forms";
+import { isOpen, POLL_MS } from "@/lib/replay";
 import { act, useLoad } from "@/lib/useLoad";
 
 type Call = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -23,8 +26,8 @@ function merged(live: Attempt[], loaded: Attempt[]): Attempt[] {
   return [...byId.values()].sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, 50);
 }
 
-export default function EndpointView({ app, endpoint, call, stream, writer = true }:
-  { app: string; endpoint: string; call: Call; stream?: string; writer?: boolean }) {
+export default function EndpointView({ app, endpoint, call, stream, writer = true, pollTasks = false }:
+  { app: string; endpoint: string; call: Call; stream?: string; writer?: boolean; pollTasks?: boolean }) {
   const base = `/apps/${app}/endpoints/${endpoint}`;
   const ep = useLoad(() => call<Endpoint>(base), [base]);
   const attempts = useLoad(() => call<{ data: Attempt[] }>(`${base}/attempts?limit=50`), [base]);
@@ -40,6 +43,20 @@ export default function EndpointView({ app, endpoint, call, stream, writer = tru
     };
     return () => source.close();
   }, [stream]);
+  const { setError } = ep;
+  useEffect(() => { // FR-LOG-04: ask every 2 s until the task ends; leaving the page stops it
+    if (!pollTasks || !task || !isOpen(task.status)) return;
+    let stopped = false;
+    const timer = setTimeout(() => call<Task>(`/replay-tasks/${task.id}`).then(
+      (next) => { if (!stopped) setTask(next); },
+      (err: ApiError) => { if (!stopped) setError(err.message); }, // Refresh starts it again
+    ), POLL_MS);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [task, pollTasks, call, setError]);
+  const refresh = async (id: string) => {
+    setError("");
+    await call<Task>(`/replay-tasks/${id}`).then(setTask, (err: ApiError) => setError(err.message));
+  };
   const limits = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -107,9 +124,9 @@ export default function EndpointView({ app, endpoint, call, stream, writer = tru
       <form className="inline" onSubmit={replay}>
         <label>Since <input name="since" type="datetime-local" required /></label>
         <button>Replay dead and cancelled</button>
-        {task && <span className="muted">Task <code>{task.id}</code>: {task.status}
-          <button type="button" className="secondary" onClick={async () => setTask(await call<Task>(`/replay-tasks/${task.id}`))}>Refresh</button>
-        </span>}
+        {task && <span className="muted" role="status">Task <code>{task.id}</code>: {task.status}, {task.replayed} replayed</span>}
+        {task && pollTasks && isOpen(task.status) &&
+          <button type="button" className="secondary" onClick={() => refresh(task.id)}>Refresh</button>}
       </form>
       </>}
 

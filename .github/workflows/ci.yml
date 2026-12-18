@@ -171,9 +171,11 @@ jobs:
       - name: Kubernetes manifests build
         run: kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/base >/dev/null
       - name: OpenTofu format and validation
+        env:
+          TF_VAR_state_passphrase: ci-validation-only-no-state  # no state is read or written here
         run: |
           tofu() {
-            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/infra/terraform:/t" -w /t \
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e TF_VAR_state_passphrase -v "$PWD/infra/terraform:/t" -w /t \
               ghcr.io/opentofu/opentofu:1.9.0 "$@"
           }
           tofu fmt -check

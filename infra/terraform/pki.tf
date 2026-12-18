@@ -7,6 +7,7 @@ locals {
     postgres       = ["postgres", "postgres.${local.namespace}.svc"]
     valkey         = ["valkey"]
     migrate        = ["migrate"] # also the partitions service: both connect as webhook_owner
+    backup         = ["backup"]  # the backup CronJob
     ingestion-api  = ["ingestion-api", "localhost"]
     management-api = ["management-api", "localhost"]
     worker         = ["worker"]

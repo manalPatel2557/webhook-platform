@@ -100,11 +100,16 @@ async def _validation_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(request, "validation_failed", "Request is invalid.", details)
 
 
-async def _database_down(request: Request, exc: Exception) -> JSONResponse:
-    log.warning("database unavailable: %s", type(exc).__name__)  # no details: may hold a URL
+def unavailable(request: Request) -> JSONResponse:
+    """503 for a lost or overloaded database; middleware sheds load with the same answer."""
     return error_response(
         request, "unavailable", "The database is unavailable; nothing was stored."
     )
+
+
+async def _database_down(request: Request, exc: Exception) -> JSONResponse:
+    log.warning("database unavailable: %s", type(exc).__name__)  # no details: may hold a URL
+    return unavailable(request)
 
 
 async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:

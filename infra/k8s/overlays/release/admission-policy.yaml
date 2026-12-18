@@ -1,0 +1,27 @@
+# NFR-SEC-11, ADR-0036: the cluster refuses our GHCR images unless release.yml signed them. Needs the
+# Sigstore policy-controller. Apply this file before the workloads: a pod admitted earlier was not checked.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: webhook-platform  # OpenTofu creates it (infra/terraform/main.tf) and leaves the label below alone
+  labels:
+    pod-security.kubernetes.io/enforce: restricted  # as in main.tf
+    policy.sigstore.dev/include: "true"  # without it the controller checks nothing here
+---
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: webhook-platform-release-images
+spec:
+  mode: enforce
+  images:
+    - glob: "ghcr.io/*/webhooks-*"  # our images only, under any owner
+  authorities:
+    - name: release-workflow
+      keyless:
+        url: https://fulcio.sigstore.dev
+        identities:  # the same two values as the `cosign verify` step of release.yml
+          - issuer: https://token.actions.githubusercontent.com
+            subjectRegExp: ^https://github\.com/manalPatel2557/webhook-platform/\.github/workflows/release\.yml@
+      ctlog:
+        url: https://rekor.sigstore.dev

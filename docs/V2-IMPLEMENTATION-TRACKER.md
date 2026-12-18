@@ -58,7 +58,7 @@ The evidence above is from each block; the final verification below supersedes i
 | KEDA under k6 (50 messages/s, 3 min) | 1 to 10 workers and 1 to 4 proxies in about 50 s; 8,968 of 8,968 accepted; no restarts; back to one afterwards in an earlier run. Delivery kept its known limit of about 25/s for two endpoints, so a backlog was left when the cluster was removed |
 | Benchmarks | `docs/benchmarks-v2.md`, run 7 |
 
-Not run: `k8s-up.ps1` (this PC's Application Control policy blocks `tofu.exe`) and the CI jobs `stacks`, `manifests` and
+Not run: `k8s-up.ps1` (this PC's Application Control policy blocks `tofu.exe`; it now uses the Docker image, not yet run) and the CI jobs `stacks`, `manifests` and
 `trivy-config` on GitHub (they need a push).
 
 ## Open gates and known limits
@@ -67,14 +67,14 @@ Not run: `k8s-up.ps1` (this PC's Application Control policy blocks `tofu.exe`) a
 | --- | --- |
 | NFR-SCAL-02 "reliability suite run on both queues" | **Open.** Outage, recovery and delivery on Kafka are tested; the whole reliability suite runs on PostgreSQL only |
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
-| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally and names service images by tag, and the cluster has no admission check |
+| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally and names service images by tag, and the cluster has no admission check. Code written 18 Dec 2026, not verified |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
-| NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Not diagnosed |
+| NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. Code for the first (the consumer bypassed the fair share) written 18 Dec 2026, not verified; nothing changed for the second (API time counted in the lag) |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
-| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated, and nothing caps the requests waiting |
+| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated, and nothing caps the requests waiting. Code written 18 Dec 2026, not verified |
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
-| Split stack | No email, tracing, OpenBao or backup service; Kafka destinations are refused |
-| Cluster | No backup, email, tracing, Prometheus, Kafka or S3. Pods may resolve public names. The state file holds every secret |
-| Dependabot | Does not refresh `requirements*.lock`; regenerate them by hand |
+| Split stack | No email, tracing, OpenBao or backup service; Kafka destinations are refused. Code written 18 Dec 2026, not verified (backup only). OpenBao: ADR-0038 proposed, no code |
+| Cluster | No backup, email, tracing, Prometheus, Kafka or S3. Pods may resolve public names. The state file holds every secret. Code written 18 Dec 2026, not verified (backup, state encryption). DNS: ADR proposed, no code change |
+| Dependabot | Does not refresh `requirements*.lock`; regenerate them by hand. Code written 18 Dec 2026, not verified |

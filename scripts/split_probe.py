@@ -137,7 +137,12 @@ def no_direct_egress() -> None:
 def deliver() -> dict[str, str]:
     ready = until(lambda: call("GET", "/readyz")[0] == 200, 90)
     check("/readyz through the front proxy", ready)
-    check("dashboard page through both mTLS hops", call("GET", "/login")[0] == 200)
+    # /readyz is management-api's answer: the other two start on their own, and until they listen
+    # caddy answers 502. Without a credential ingestion-api answers 401.
+    dashboard = until(lambda: call("GET", "/login")[0] == 200)
+    check("dashboard page through both mTLS hops", dashboard)
+    up = until(lambda: call("POST", "/v1/apps/x/messages", {})[0] == 401)
+    check("ingestion refuses a message without a credential", up)
     new = {"email": f"{uuid.uuid4().hex}@example.com", "password": uuid.uuid4().hex,
            "tenant_name": "Smoke"}  # fmt: skip
     status, _ = call("POST", "/api/session", {"mode": "register", **new}, {"x-dashboard": "1"})

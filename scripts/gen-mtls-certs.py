@@ -37,6 +37,7 @@ SERVICES: dict[str, tuple[list[str], tuple[int, int]]] = {
     "management-api": (["management-api", "localhost"], _APP),
     "worker": (["worker", "localhost"], _APP),
     "egress-proxy": (["egress-proxy", "localhost", "127.0.0.1"], _APP),
+    "backup": (["backup"], (70, 70)),  # infra/backup/Dockerfile, --profile backup
     "dashboard": (["dashboard"], _CADDY),  # its mTLS sidecar
     "caddy": (["caddy", "localhost"], _CADDY),
 }

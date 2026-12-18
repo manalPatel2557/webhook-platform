@@ -2,7 +2,7 @@
 
 Reads unpublished rows from `job_outbox` in short per-tenant transactions, publishes to Kafka
 with NO transaction open (FR-DEL-14), and deletes the published rows. One worker relays at a time:
-a crash between publish and delete sends a pointer twice, which the fenced claim ignores.
+a crash between publish and delete sends a pointer twice, which only wakes a worker twice.
 """
 
 import logging

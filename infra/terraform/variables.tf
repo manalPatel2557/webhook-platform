@@ -15,3 +15,15 @@ variable "install_keda" {
   type    = bool
   default = true
 }
+
+variable "state_passphrase" {
+  type        = string
+  sensitive   = true
+  description = "Encrypts the state, 16 characters or more. Set it with TF_VAR_state_passphrase only; if it is lost, so is the state."
+}
+
+variable "backup_age_recipient" {
+  type        = string
+  description = "The age public key cluster backups are encrypted to. Empty: the backup job refuses to run."
+  default     = ""
+}

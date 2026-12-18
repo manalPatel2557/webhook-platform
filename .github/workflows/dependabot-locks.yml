@@ -1,0 +1,89 @@
+name: Dependabot locks
+
+# Dependabot updates backend/pyproject.toml but not the hash-pinned lock files. This regenerates both
+# and commits them to its pull request (NFR-SEC-11).
+# resolve may run build code of the new dependency versions, so its token can only read.
+# push can write, so it runs nothing from the pull request: it only commits the two files.
+# CI does not start by itself for that commit, because GITHUB_TOKEN pushed it: choose "Approve workflows
+# to run" on the pull request, or push an empty commit. Re-running the old run checks the old commit.
+on:
+  pull_request:
+    branches: [main]
+    paths: [backend/pyproject.toml]
+
+permissions: {}
+
+concurrency:  # a newer Dependabot push replaces the older run
+  group: dependabot-locks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    if: >-
+      github.actor == 'dependabot[bot]'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.head_ref, 'dependabot/pip/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}  # not the merge commit
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"  # as in the lock files' headers
+      - name: Install pip-compile
+        run: python -m pip install pip==26.3 pip-tools==7.7.0
+      - name: Regenerate the lock files (the commands in their headers)
+        working-directory: backend
+        run: |
+          pip-compile --generate-hashes --output-file=requirements.lock --strip-extras pyproject.toml
+          pip-compile --constraint=requirements.lock --extra=dev --generate-hashes --output-file=requirements-dev.lock --strip-extras pyproject.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: locks
+          path: |
+            backend/requirements.lock
+            backend/requirements-dev.lock
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: resolve  # skipped with it, so the conditions above hold here too
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}  # the commit that was resolved
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: locks
+          path: ${{ runner.temp }}/locks  # outside the checkout: only the two files below are copied in
+      - name: Commit the lock files if they changed
+        env:
+          BRANCH: ${{ github.head_ref }}
+          LOCKS: ${{ runner.temp }}/locks
+        run: |
+          set -eu
+          for f in requirements.lock requirements-dev.lock; do
+            [ -f "$LOCKS/$f" ] && [ ! -L "$LOCKS/$f" ] || { echo "$f is missing or not a plain file"; exit 1; }
+            cp "$LOCKS/$f" "backend/$f"
+          done
+          git add -- backend/requirements.lock backend/requirements-dev.lock
+          if git diff --cached --quiet; then
+            echo "The lock files are up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # [dependabot skip]: Dependabot may still rebase its branch over this commit
+          git commit -m "Regenerate the backend lock files [dependabot skip]"
+          # not forced: refused if the branch has moved since, and the newer push has its own run
+          git push origin "HEAD:refs/heads/$BRANCH"

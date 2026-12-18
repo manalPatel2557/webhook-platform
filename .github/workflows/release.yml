@@ -24,6 +24,12 @@ jobs:
             context: backend
           - name: dashboard
             context: dashboard
+          - name: backup
+            context: infra/backup
+    outputs:  # each matrix job sets its own one
+      backend: ${{ steps.digest.outputs.backend }}
+      dashboard: ${{ steps.digest.outputs.dashboard }}
+      backup: ${{ steps.digest.outputs.backup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -67,6 +73,8 @@ jobs:
       - name: Install cosign
         if: github.event_name != 'pull_request'
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac  # v3
+        with:  # stay on v2: v3 signs in the bundle format by default (ADR-0036, Limits)
+          cosign-release: v2.6.6
 
       - name: Sign image and attest SBOM (cosign)
         if: github.event_name != 'pull_request'
@@ -85,3 +93,49 @@ jobs:
           --certificate-oidc-issuer https://token.actions.githubusercontent.com
           --certificate-identity-regexp "^https://github\\.com/${{ github.repository }}/\\.github/workflows/release\\.yml@"
           "$IMAGE"
+
+      - name: Record the verified digest for the manifests job
+        id: digest
+        if: github.event_name != 'pull_request'
+        run: echo "${{ matrix.name }}=${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  manifests:  # the release overlay with the digests signed and verified above; nothing is committed
+    needs: images
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Write the digests into the overlay and render it
+        env:
+          BACKEND: ${{ needs.images.outputs.backend }}
+          DASHBOARD: ${{ needs.images.outputs.dashboard }}
+          BACKUP: ${{ needs.images.outputs.backup }}
+        run: |
+          set -eu
+          overlay=infra/k8s/overlays/release
+          for digest in "$BACKEND" "$DASHBOARD" "$BACKUP"; do
+            echo "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "not a digest: '$digest'"; exit 1; }
+          done
+          sed -i -e "s/sha256:RELEASE_DIGEST_BACKEND/$BACKEND/" -e "s/sha256:RELEASE_DIGEST_DASHBOARD/$DASHBOARD/" \
+            -e "s/sha256:RELEASE_DIGEST_BACKUP/$BACKUP/" "$overlay/kustomization.yaml"
+          mkdir release
+          kubectl kustomize --load-restrictor LoadRestrictionsNone "$overlay" >release/release.yaml
+          # every image of ours under this repository's owner, by digest (a fork must edit the overlay)
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/webhooks"
+          grep -Fq "image: $repo-backend@$BACKEND" release/release.yaml
+          grep -Fq "image: $repo-dashboard@$DASHBOARD" release/release.yaml
+          grep -Fq "image: $repo-backup@$BACKUP" release/release.yaml
+          if grep -E 'RELEASE_DIGEST|webhook-platform/(backend|dashboard|backup):|imagePullPolicy: Never' release/release.yaml; then
+            echo "an image is not pinned to the release, or may not be pulled"; exit 1
+          fi
+          cp "$overlay/admission-policy.yaml" release/
+
+      - name: Upload the rendered manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: release-manifests
+          path: release/
+          retention-days: 30

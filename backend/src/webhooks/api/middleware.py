@@ -6,6 +6,8 @@
 - A request that carries a body must be `application/json`, else 415.
 - Each request ends in one JSON log line: method, path (never the query string), status,
   duration and the request, tenant and message IDs once known (NFR-OBS-02, FR-OPS-07).
+- Ingestion: above WEBHOOK_MAX_IN_FLIGHT_REQUESTS in this process a request gets 503 at once,
+  health checks excepted: waiting requests hold memory, and nothing else bounds them.
 - Rate limits per source IP and per credential: excess gets 429 with Retry-After (FR-OPS-05).
 - Portal responses send `Referrer-Policy: no-referrer` (FR-POR-01).
 - Requests are counted and timed per route template and status for /metrics (FR-OPS-04).
@@ -18,7 +20,7 @@ from contextlib import nullcontext
 
 from fastapi import FastAPI, Request, Response
 
-from webhooks.api.errors import error_response
+from webhooks.api.errors import error_response, unavailable
 from webhooks.api.rate_limit import WINDOW, buckets
 from webhooks.core.ids import new_id
 from webhooks.core.logging import bind
@@ -27,6 +29,7 @@ from webhooks.observability.metrics import observe_request
 log = logging.getLogger("webhooks.access")
 
 _BODY_METHODS = {"POST", "PUT", "PATCH"}
+_HEALTH_PATHS = ("/healthz", "/readyz")
 
 
 def _has_body(request: Request) -> bool:
@@ -40,11 +43,24 @@ async def _per_request(
     started = time.perf_counter()
     request.state.request_id = new_id("req")
     bind(request_id=request.state.request_id, tenant_id=None, message_id=None)
+    slots = getattr(request.app.state, "request_slots", None)  # None: no limit (management)
+    if slots is None or request.url.path in _HEALTH_PATHS:
+        return await _handle(request, call_next, started)
+    if slots.locked():  # refuse, never queue; nothing awaits before the acquire, so no race
+        log.warning("too many requests in flight; request refused")
+        return unavailable(request)
+    async with slots:  # given back on success, error, disconnect and cancellation
+        return await _handle(request, call_next, started)
+
+
+async def _handle(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]], started: float
+) -> Response:
     media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if request.method in _BODY_METHODS and _has_body(request) and media_type != "application/json":
         return error_response(request, "unsupported_media_type", "Send application/json.")
     limiter = getattr(request.app.state, "limiter", None)
-    if limiter is not None and request.url.path not in ("/healthz", "/readyz"):
+    if limiter is not None and request.url.path not in _HEALTH_PATHS:
         for bucket, limit in buckets(request):
             retry_after = await limiter.hit(bucket, limit, WINDOW)
             if retry_after is not None:

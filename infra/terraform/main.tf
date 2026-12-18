@@ -15,6 +15,11 @@ resource "kubernetes_namespace" "platform" {
       "pod-security.kubernetes.io/enforce" = "restricted"
     }
   }
+
+  lifecycle {
+    # set by the release overlay (ADR-0036); removing it here would switch the signature check off
+    ignore_changes = [metadata[0].labels["policy.sigstore.dev/include"]]
+  }
 }
 
 # ---- secrets: made once, kept in the state ----
@@ -48,17 +53,18 @@ resource "kubernetes_secret" "webhook_secrets" {
 
   data = {
     # the bootstrap superuser (ADR-0032): only the postgres pod reads it
-    postgres_password   = local.db["bootstrap"]
-    owner_password      = local.db["owner"]
-    app_password        = local.db["app"]
-    worker_password     = local.db["worker"]
-    scaler_password     = local.db["scaler"]
-    owner_database_url  = "postgresql+asyncpg://webhook_owner:${local.db["owner"]}@postgres:5432/webhooks"
-    app_database_url    = "postgresql+asyncpg://webhook_app:${local.db["app"]}@postgres:5432/webhooks"
-    worker_database_url = "postgresql+asyncpg://webhook_worker:${local.db["worker"]}@postgres:5432/webhooks"
-    keda_postgres_dsn   = "postgres://webhook_scaler:${local.db["scaler"]}@postgres.${local.namespace}.svc:5432/webhooks?${local.keda_tls}"
-    cursor_key          = random_password.cursor_key.result
-    master_key          = coalesce(var.master_key, random_bytes.master_key.base64)
+    postgres_password    = local.db["bootstrap"]
+    owner_password       = local.db["owner"]
+    app_password         = local.db["app"]
+    worker_password      = local.db["worker"]
+    scaler_password      = local.db["scaler"]
+    owner_database_url   = "postgresql+asyncpg://webhook_owner:${local.db["owner"]}@postgres:5432/webhooks"
+    app_database_url     = "postgresql+asyncpg://webhook_app:${local.db["app"]}@postgres:5432/webhooks"
+    worker_database_url  = "postgresql+asyncpg://webhook_worker:${local.db["worker"]}@postgres:5432/webhooks"
+    keda_postgres_dsn    = "postgres://webhook_scaler:${local.db["scaler"]}@postgres.${local.namespace}.svc:5432/webhooks?${local.keda_tls}"
+    backup_age_recipient = var.backup_age_recipient
+    cursor_key           = random_password.cursor_key.result
+    master_key           = coalesce(var.master_key, random_bytes.master_key.base64)
   }
 }
 

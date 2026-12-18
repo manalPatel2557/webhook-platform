@@ -44,7 +44,7 @@ from webhooks.services.delivery import DeliveryService
 from webhooks.services.health import HealthService
 from webhooks.services.maintenance import ArchiveConfig, MaintenanceService
 from webhooks.services.outbox import OutboxRelay
-from webhooks.worker.dispatcher import Dispatcher, send
+from webhooks.worker.dispatcher import Dispatcher
 from webhooks.worker.health import serve
 
 log = logging.getLogger(__name__)
@@ -148,9 +148,10 @@ async def run() -> None:
     consumer = (
         AiokafkaJobConsumer(kafka_brokers, tls=internal_ssl) if queue_backend == "kafka" else None
     )
+    dispatcher = Dispatcher(service)
     try:
         tasks = [
-            Dispatcher(service).run(stop),
+            dispatcher.run(stop),
             maintain(maintenance, stop),
             every(
                 CHORES_EVERY,
@@ -162,7 +163,7 @@ async def run() -> None:
         ]
         if broker is not None and consumer is not None:
             tasks.append(every(0.5, OutboxRelay(uow, broker).run_once, "Outbox relay", stop))
-            tasks.append(_consume_kafka(service, consumer, stop))
+            tasks.append(_consume_kafka(dispatcher, consumer, stop))
         await asyncio.gather(*tasks)
     finally:
         if broker is not None:
@@ -176,28 +177,19 @@ async def run() -> None:
 
 
 async def _consume_kafka(
-    service: DeliveryService, consumer: AiokafkaJobConsumer, stop: asyncio.Event
+    dispatcher: Dispatcher, consumer: AiokafkaJobConsumer, stop: asyncio.Event
 ) -> None:
-    """NFR-SCAL-02: claim Kafka-queued jobs through PostgreSQL fencing tokens.
+    """NFR-SCAL-02: each batch of pointers wakes the Dispatcher for its tenants.
 
-    A pointer is only a wake-up: a job that cannot be claimed now (endpoint limit, ordering, a
-    retry later) is found by the Dispatcher's poll, so the batch is committed either way.
+    A pointer is only a wake-up and nothing is claimed here: claims of its own would bypass the
+    fair share (FR-DEL-06, NFR-REL-03). The jobs are in PostgreSQL, where the Dispatcher's poll
+    finds them anyway, so the batch is committed before they are sent.
     """
-
-    async def one(tenant_id: str, job_id: str) -> None:
-        try:
-            lease = await service.claim_job(tenant_id, job_id)
-        except Exception:
-            log.exception("Kafka claim failed", extra={"job_id": job_id})
-            return
-        if lease is not None:
-            await send(service, lease)
-
     while not stop.is_set():
         try:
             batch = await consumer.poll()
             if batch:
-                await asyncio.gather(*(one(tenant_id, job_id) for tenant_id, job_id in batch))
+                dispatcher.wake({tenant_id for tenant_id, _ in batch})
                 await consumer.commit()
         except Exception:  # the broker is away: the Dispatcher delivers from PostgreSQL meanwhile
             log.exception("Kafka consumer pass failed")

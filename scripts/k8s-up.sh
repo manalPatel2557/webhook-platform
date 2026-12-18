@@ -1,13 +1,20 @@
 #!/usr/bin/env sh
 # NFR-MAIN-04: one command from nothing to a running k3d cluster: cluster, images, OpenTofu
 # (namespaces, secrets, certificates, KEDA), migrations, workloads. Run it again to deploy the
-# current checkout. Needs docker, k3d, kubectl and tofu (or terraform); run from the repository root.
+# current checkout. Needs docker, k3d, kubectl and tofu; run from the repository root.
+# TF_VAR_state_passphrase must hold the passphrase of the OpenTofu state (docs/operator-guide.md).
 # It uses k3d's own kubeconfig file, so your current kubectl context is neither used nor changed.
 set -eu
 
 CLUSTER="${WEBHOOK_K3D_CLUSTER:-webhook-platform}"
 NS=webhook-platform
-TF=$(command -v tofu || command -v terraform) || { echo "install OpenTofu (tofu)" >&2; exit 1; }
+command -v tofu >/dev/null || { echo "install OpenTofu (tofu); Terraform cannot read the encrypted state" >&2; exit 1; }
+TF_VAR_state_passphrase=${TF_VAR_state_passphrase:-}
+if [ "${#TF_VAR_state_passphrase}" -lt 16 ]; then  # never print it
+  echo "set TF_VAR_state_passphrase (16 characters or more) to the passphrase of the OpenTofu state: docs/operator-guide.md, section 9" >&2
+  exit 1
+fi
+export TF_VAR_state_passphrase
 
 running=true
 if ! k3d cluster list "$CLUSTER" >/dev/null 2>&1; then
@@ -21,10 +28,11 @@ export KUBECONFIG TF_VAR_kubeconfig_path
 
 docker build -t webhook-platform/backend:local ./backend
 docker build -t webhook-platform/dashboard:local ./dashboard
-k3d image import webhook-platform/backend:local webhook-platform/dashboard:local -c "$CLUSTER"
+docker build -t webhook-platform/backup:local ./infra/backup
+k3d image import webhook-platform/backend:local webhook-platform/dashboard:local webhook-platform/backup:local -c "$CLUSTER"
 
-"$TF" -chdir=infra/terraform init -input=false
-"$TF" -chdir=infra/terraform apply -input=false -auto-approve
+tofu -chdir=infra/terraform init -input=false
+tofu -chdir=infra/terraform apply -input=false -auto-approve
 
 manifests=$(mktemp)
 trap 'rm -f "$manifests"' EXIT

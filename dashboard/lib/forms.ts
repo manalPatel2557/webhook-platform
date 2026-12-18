@@ -47,3 +47,61 @@ export function eventTypePatch(form: FormData, current: { schema: Json | null })
     ...jsonChange(form, "schema", "Schema", current.schema),
   };
 }
+
+function commaList(value: string): string[] {
+  return value.split(",").map((part) => part.trim()).filter(Boolean);
+}
+
+function filters(form: FormData): string[] {
+  const found = commaList(text(form, "filters"));
+  return found.length ? found : ["*"];
+}
+
+/** The create body of the chosen kind: http, s3 (FR-DST-02) or kafka (FR-DST-01). Credentials
+ * go out as typed, without trimming. */
+export function newEndpoint(form: FormData): Json {
+  const kind = text(form, "kind") || "http";
+  const common = {
+    kind,
+    filters: filters(form),
+    ordered: form.has("ordered"),
+    transform: parseJsonObject(text(form, "transform"), "Transform"),
+  };
+  if (kind === "kafka") {
+    return { // no url: the API names the endpoint after its first broker and topic
+      ...common,
+      kafka: {
+        brokers: commaList(text(form, "brokers")),
+        topic: text(form, "topic"),
+        sasl_username: text(form, "sasl_username") || null,
+        sasl_password: String(form.get("sasl_password") ?? "") || null,
+        tls: form.has("tls"),
+      },
+    };
+  }
+  const url = text(form, "url");
+  if (kind !== "s3") return { ...common, url };
+  return {
+    ...common,
+    url,
+    s3: {
+      bucket: text(form, "bucket"),
+      region: text(form, "region") || "us-east-1",
+      prefix: text(form, "prefix"),
+      access_key_id: text(form, "access_key_id"),
+      secret_access_key: String(form.get("secret_access_key") ?? ""),
+    },
+  };
+}
+
+/** The API has no field to change a kind or its destination settings. The URL is sent only
+ * when it changed, because the API resolves and checks it again. */
+export function endpointPatch(form: FormData, current: { url: string; transform: Json | null }): Json {
+  const url = text(form, "url");
+  return {
+    ...(url && url !== current.url ? { url } : {}),
+    filters: filters(form),
+    ordered: form.has("ordered"),
+    ...jsonChange(form, "transform", "Transform", current.transform),
+  };
+}

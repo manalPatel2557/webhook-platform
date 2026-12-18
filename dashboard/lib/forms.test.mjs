@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { eventTypePatch, newEventType, parseJsonObject, showJson } from "./forms.ts";
+import { endpointPatch, eventTypePatch, newEndpoint, newEventType, parseJsonObject, showJson } from "./forms.ts";
 
 function form(fields) {
   const data = new FormData();
@@ -33,4 +33,42 @@ test("eventTypePatch sends the schema only when it was edited; empty removes it"
   assert.deepEqual(eventTypePatch(form({ description: "", schema: "" }), current), { description: null, schema: null });
   assert.deepEqual(eventTypePatch(form({ description: "", schema: '{"a":1}' }), current),
     { description: null, schema: { a: 1 } });
+});
+
+test("newEndpoint: http is the default kind and * the default filter", () => {
+  assert.deepEqual(newEndpoint(form({ url: "https://a.example/h", filters: "" })),
+    { kind: "http", url: "https://a.example/h", filters: ["*"], ordered: false, transform: null });
+  assert.deepEqual(
+    newEndpoint(form({ kind: "http", url: "https://a.example/h", filters: "a.b, c.*,", ordered: "on", transform: '{"id":{"$path":"id"}}' })),
+    { kind: "http", url: "https://a.example/h", filters: ["a.b", "c.*"], ordered: true, transform: { id: { $path: "id" } } },
+  );
+});
+
+test("newEndpoint: s3 sends its own block, the secret key untouched", () => {
+  const body = newEndpoint(form({ kind: "s3", url: "https://s3.example", filters: "*", bucket: "b", region: "", prefix: "", access_key_id: "AK", secret_access_key: " s " }));
+  assert.deepEqual(body, {
+    kind: "s3", url: "https://s3.example", filters: ["*"], ordered: false, transform: null,
+    s3: { bucket: "b", region: "us-east-1", prefix: "", access_key_id: "AK", secret_access_key: " s " },
+  });
+});
+
+test("newEndpoint: kafka sends brokers as a list, no url, null for empty SASL fields", () => {
+  const fields = { kind: "kafka", filters: "", brokers: "k1:9092, k2:9092", topic: "t", sasl_username: "", sasl_password: "" };
+  assert.deepEqual(newEndpoint(form(fields)), {
+    kind: "kafka", filters: ["*"], ordered: false, transform: null,
+    kafka: { brokers: ["k1:9092", "k2:9092"], topic: "t", sasl_username: null, sasl_password: null, tls: false },
+  });
+  assert.deepEqual(newEndpoint(form({ ...fields, sasl_username: "u", sasl_password: "p", tls: "on" })).kafka,
+    { brokers: ["k1:9092", "k2:9092"], topic: "t", sasl_username: "u", sasl_password: "p", tls: true });
+});
+
+test("endpointPatch sends the url and the transform only when they changed", () => {
+  const current = { url: "https://a.example/h", transform: { a: 1 } };
+  const same = { url: current.url, filters: "x.y", transform: showJson(current.transform) };
+  assert.deepEqual(endpointPatch(form(same), current), { filters: ["x.y"], ordered: false });
+  assert.deepEqual(endpointPatch(form({ ...same, url: "https://b.example", ordered: "on", transform: "" }), current),
+    { url: "https://b.example", filters: ["x.y"], ordered: true, transform: null });
+  // kafka: the form has no url field
+  assert.deepEqual(endpointPatch(form({ filters: "x.y", transform: "" }), { url: "kafka://k/t", transform: null }),
+    { filters: ["x.y"], ordered: false });
 });

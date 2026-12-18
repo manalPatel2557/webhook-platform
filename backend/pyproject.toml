@@ -32,7 +32,7 @@ dev = [
     "ruff>=0.17.7",
     "mypy>=2.4.1",
     "import-linter>=2.17",
-    "schemathesis>=4.36.0",  # API contract tests against openapi.json
+    "schemathesis>=4.36.1",  # API contract tests against openapi.json
     "types-jsonschema>=4.26.0.20261006",  # mypy stubs; jsonschema ships none
 ]
 

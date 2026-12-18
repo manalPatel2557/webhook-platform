@@ -28,7 +28,8 @@ from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 
 from webhooks.core.ids import new_id
 from webhooks.db.session import SqlUnitOfWork
-from webhooks.domain.delivery import LEASE
+from webhooks.domain.delivery import LEASE, Outcome
+from webhooks.domain.retry_classes import ErrorClass
 from webhooks.integrations.kafka_client import AiokafkaJobConsumer, AiokafkaQueueBroker
 from webhooks.security.http_transport import PinnedTransport
 from webhooks.security.mtls import client_ssl_from_env
@@ -38,9 +39,12 @@ from webhooks.worker.main import _consume_kafka, every
 
 from .conftest import (
     FakeGuard,
+    FakeTransport,
     Shop,
     _dispatcher,
+    _is,
     _job_to,
+    _new_shop,
     _signed_endpoint,
     _status,
     _true,
@@ -388,3 +392,64 @@ async def test_toxiproxy_network_faults_lose_no_accepted_messages(
     sent = Counter(r["webhook_id"] for r in received)
     assert set(sent) == set(messages)
     assert sum(sent.values()) >= len(messages)
+
+
+class _HangingTransport(FakeTransport):
+    """Sends to failing.example.com hang until `release` is set, then time out."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.hanging = 0
+
+    async def post(
+        self, url: str, address: str, headers: dict[str, str], body: bytes, *, capture: bool
+    ) -> Outcome:
+        if "failing.example.com" in url:
+            self.hanging += 1
+            await self.release.wait()
+            return Outcome(15000, ErrorClass.TIMEOUT)
+        return await super().post(url, address, headers, body, capture=capture)
+
+
+async def test_one_tenants_failing_endpoints_do_not_hold_another_tenants_job(
+    uow: SqlUnitOfWork,
+    owner: asyncpg.Connection,
+    shop: Shop,
+    queue_backend: PostgresQueue,
+) -> None:
+    """NFR-REL-03: one tenant, alone at first, has more hanging sends than the worker has slots;
+    another tenant's job is still delivered before any of them ends."""
+    await queue_backend.join(1)
+    failing: list[str] = []
+    for _ in range(3):
+        endpoint = await _signed_endpoint(owner, shop, 10, "https://failing.example.com/h")
+        rows = await owner.fetch("SELECT id FROM delivery_jobs WHERE endpoint_id = $1", endpoint)
+        failing += [r["id"] for r in rows]
+    await queue_backend.enqueue(failing)
+    transport = _HangingTransport()
+    dispatcher = Dispatcher(_worker(uow, transport=transport), max_in_flight=20, idle=0.05)
+    async with queue_backend.feeding(dispatcher), running(dispatcher):
+        try:
+            await _until(lambda: _true(transport.hanging >= 18))
+            other = await _new_shop(owner)
+            endpoint = await _signed_endpoint(owner, other)
+            job = await owner.fetchval(
+                "SELECT id FROM delivery_jobs WHERE endpoint_id = $1", endpoint
+            )
+            await queue_backend.enqueue([job])
+            await _until(lambda: _is(owner, job, "succeeded"))
+            assert transport.hanging == 18  # still hanging, and no more than its cap
+            await queue_backend.drained()
+        finally:
+            transport.release.set()
+
+        async def failed() -> bool:
+            n = await owner.fetchval(
+                "SELECT count(*) FROM delivery_jobs WHERE id = ANY($1) AND status = 'retrying'"
+                " AND last_error_class = 'timeout'",
+                failing,
+            )
+            return bool(n >= 18)
+
+        await _until(failed)

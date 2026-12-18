@@ -13,6 +13,9 @@ Fairness (FR-DEL-06): while n tenants have due work, each may hold at most ceil(
 worker's send slots (its fair share), so one tenant's backlog cannot fill the worker while
 another tenant's jobs are ready. A tenant below its share is claimed for the difference only;
 a share left unused is free for the others again at the next pass, where n is recounted.
+A tenant alone with due work still leaves a tenth of the slots free: if all its endpoints hang,
+the next tenant's job starts at once, not when one of those sends times out (NFR-REL-03).
+shortcut: the slots are kept, not bytes; a lone tenant's large bodies can still reach `max_bytes`.
 
 With the Kafka queue, `wake` starts a pass at once for tenants whose pointers arrived (NFR-SCAL-02).
 Only this loop claims, so the share and the bounds hold on both queues.
@@ -119,7 +122,8 @@ class Dispatcher:
     async def _pass(self, stop: asyncio.Event) -> bool:
         now = time.monotonic()
         tenants = [t for t in await self._service.due_tenants(1000) if self._skip.get(t, 0) <= now]
-        share = -(-self._max // max(len(tenants), 1))  # ceil: the fair share (FR-DEL-06)
+        # ceil: the fair share (FR-DEL-06); never the last tenth (NFR-REL-03)
+        share = min(-(-self._max // max(len(tenants), 1)), self._max - self._max // 10)
         claimed = False
         for tenant in tenants:  # one claim per tenant per pass, in due order (FR-DEL-06)
             if stop.is_set():

@@ -1,0 +1,24 @@
+# Release deployment (NFR-SEC-11): the base with our own images taken from GHCR by digest instead of
+# the local builds. release.yml replaces the RELEASE_DIGEST_* placeholders and uploads the result as
+# the `release-manifests` artifact; until then they are no valid digest, so no pod can start.
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone infra/k8s/overlays/release
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - admission-policy.yaml
+  - ../../base
+images:
+  - name: webhook-platform/backend
+    newName: ghcr.io/manalpatel2557/webhooks-backend
+    digest: sha256:RELEASE_DIGEST_BACKEND
+  - name: webhook-platform/dashboard
+    newName: ghcr.io/manalpatel2557/webhooks-dashboard
+    digest: sha256:RELEASE_DIGEST_DASHBOARD
+  - name: webhook-platform/backup
+    newName: ghcr.io/manalpatel2557/webhooks-backup
+    digest: sha256:RELEASE_DIGEST_BACKUP
+patches:
+  - target: {kind: CronJob, name: backup}
+    patch: |-  # the base never pulls its local build; this image has to come from GHCR
+      - op: remove
+        path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy

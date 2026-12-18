@@ -274,8 +274,11 @@ as separate services, with mutual TLS between all of them. It reads the same `.e
 - **Check:** `sh scripts/split-smoke.sh` tests a throwaway copy on port 18000 and removes it.
 - **S3:** destinations and the archive work; the worker signs and the egress proxy sends (ADR-0035).
 - **Kafka as the job queue:** set `WEBHOOK_QUEUE_BACKEND=kafka` and add `--profile kafka`.
-- **Not supported here:** Kafka destinations (refused at start), failure notices by email, tracing,
-  OpenBao and the backup service. Back this stack's database up yourself.
+- **Backups:** `docker compose -f docker-compose.split.yml --profile backup up -d`, with the settings of
+  section 1. Give this stack a `BACKUP_OFFSITE_DIR` of its own: two stacks in one folder would delete each
+  other's backups. `restore-test.sh` and `restore-check` work on the main stack only.
+- **Not supported here:** Kafka destinations (refused at start), failure notices by email, tracing and
+  OpenBao (proposed in [ADR-0038](adr/0038-openbao-in-the-split-stack.md)).
 
 ## 8. Kafka, S3 archive and post-quantum TLS (ADR-0035)
 
@@ -292,16 +295,90 @@ as separate services, with mutual TLS between all of them. It reads the same `.e
 ## 9. Kubernetes (ADR-0030, ADR-0034)
 
 `sh scripts/k8s-up.sh` (or `scripts/k8s-up.ps1`) goes from nothing to a running k3d cluster, and
-deploys the current checkout when run again. It needs docker, k3d, kubectl and OpenTofu, uses its
-own kubeconfig file and leaves your current context alone.
+deploys the current checkout when run again. It needs docker, k3d and kubectl, and the
+shell script OpenTofu too (the PowerShell one runs it in Docker). It uses its own kubeconfig file and
+leaves your current context alone.
 
 - **Keep `infra/terraform/terraform.tfstate` like the master key.** It holds every password, the
-  master key and the CA's key. If it is lost, the next run makes new ones and the stored signing
-  secrets cannot be opened.
+  master key and the CA's key, encrypted with a passphrase you supply (below). If it is lost, the
+  next run makes new ones and the stored signing secrets cannot be opened.
 - **Restoring a backup made under another master key:** set `TF_VAR_master_key` to it first.
 - **Certificates** last a year; a run in the last 30 days renews them and restarts the application
   pods. Restart `postgres` and `valkey` yourself then: `kubectl -n webhook-platform rollout restart
   statefulset/postgres deployment/valkey`.
-- **Not in the cluster:** backups, email, tracing, Prometheus, Kafka and S3.
+- **Not in the cluster:** email, tracing, Prometheus, Kafka and S3.
 - **Check:** `KUBECONFIG=... sh scripts/k8s-smoke.sh`, on a test cluster only: it adds a tenant and
   30,000 jobs.
+
+### The OpenTofu state and its passphrase
+
+The state is encrypted (PBKDF2, AES-GCM). `TF_VAR_state_passphrase` is the only way to supply the
+passphrase: 16 characters or more, for example from `openssl rand -base64 32`. Both scripts stop before
+they create anything if it is missing or too short. Plain Terraform cannot read this state; use
+OpenTofu 1.8 or later. To enter it without leaving it in the shell history (bash):
+
+```
+read -rs TF_VAR_state_passphrase && export TF_VAR_state_passphrase
+```
+
+- **Keep the passphrase** in a password manager, like the master key, and apart from the state file.
+- **Lost passphrase, lost state:** nothing can recover it. The next run would need a new state, with a
+  new master key and new passwords. While the cluster still runs, first save the master key from it
+  (`kubectl -n webhook-platform get secret webhook-secrets -o jsonpath='{.data.master_key}' | base64 -d`)
+  and take a database backup.
+- **Missing or wrong passphrase:** `tofu` stops with an error and changes nothing. Supply the right one; do not
+  delete the state.
+- **Lost state file:** put back your copy of `terraform.tfstate` and use the passphrase it was written with.
+- **A state from before encryption** is still read, and encrypted when it is next written. Check with
+  `grep -c encrypted_data infra/terraform/terraform.tfstate`: `0` means it is still plain text; run
+  `tofu -chdir=infra/terraform apply -refresh-only` and check again. Then remove the temporary fallback in
+  `versions.tf` as its comment says, and delete plain-text copies, `terraform.tfstate.backup` included.
+- **Rotation:** in `versions.tf` add a key provider and a method named `v2`, fed by a new variable
+  `state_passphrase_v2`. Make `v2` the method of `state` and `plan`, and `method.aes_gcm.v1` the
+  `fallback` of `state`. Run an apply with both variables set, check that the state opens, then remove
+  `v1`. Never rename an existing key provider: its name is stored with the state.
+
+### Backups in the cluster (DR-11)
+
+The `backup` CronJob runs the Compose stack's `backup.sh` daily at 02:00 UTC: encrypted, the newest
+seven kept, a failed run retried after an hour. Until these steps are done it fails and says why:
+
+1. Set `TF_VAR_backup_age_recipient` to your age public key for every `k8s-up` run. Without it the
+   next run empties the value again.
+2. In `infra/k8s/base/backup.yaml`, replace the placeholder sizes, and give `backup-offsite` a storage
+   class on **physically separate storage**. In k3d both volumes are on this machine's disk: that tests
+   the job, and is no off-site copy.
+3. Create the marker file on that volume, once:
+
+   ```
+   kubectl apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata: {name: offsite-marker, namespace: webhook-platform}
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     securityContext: {runAsUser: 70, runAsGroup: 70, fsGroup: 70, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+     containers:
+       - name: marker
+         image: webhook-platform/backup:local
+         imagePullPolicy: Never
+         command: ["touch", "/backups/offsite/.offsite"]
+         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+         volumeMounts: [{name: offsite, mountPath: /backups/offsite}]
+     volumes: [{name: offsite, persistentVolumeClaim: {claimName: backup-offsite}}]
+   YAML
+   ```
+
+   When it has completed, delete it: `kubectl -n webhook-platform delete pod offsite-marker`.
+4. Run one now: `kubectl -n webhook-platform create job --from=cronjob/backup backup-now`.
+
+Such a manual job is not covered by `concurrencyPolicy`: do not start one while a scheduled run is active.
+
+### Release images (NFR-SEC-11)
+
+`infra/k8s/overlays/release` runs the signed GHCR images by digest, and the cluster refuses unsigned
+ones. Set-up and order of deployment: [ADR-0036](adr/0036-signed-image-admission.md) (proposed, not
+yet tried). The backup image is
+published and signed too. For the marker pod above, use its reference from `release.yaml` and leave out
+`imagePullPolicy`.

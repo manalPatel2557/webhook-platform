@@ -36,6 +36,7 @@ services:
       - pki_valkey:/pki/valkey
       - pki_kafka:/pki/kafka
       - pki_migrate:/pki/migrate
+      - pki_backup:/pki/backup
       - pki_ingestion_api:/pki/ingestion-api
       - pki_management_api:/pki/management-api
       - pki_worker:/pki/worker
@@ -44,7 +45,7 @@ services:
       - pki_caddy:/pki/caddy
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     command:
       - postgres
       - -c
@@ -83,7 +84,7 @@ services:
         condition: service_completed_successfully
 
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     # port 0: no plain listener; valkey asks every TLS client for a certificate by default
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
               "--maxmemory-policy", "allkeys-lru",
@@ -99,7 +100,7 @@ services:
     depends_on: *after_certs
 
   kafka:  # NFR-SCAL-02: the job queue's pointers; clients need a certificate, as everywhere here
-    image: apache/kafka:3.9.0
+    image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
     profiles: ["kafka"]
     environment:
       KAFKA_NODE_ID: "1"
@@ -158,6 +159,37 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  backup:  # DR-11: as in docker-compose.yml, over mutual TLS, on volumes of its own
+    build: ./infra/backup
+    profiles: ["backup"]
+    # a failed run is retried after an hour, so one failure does not cost a day (RPO 24 h)
+    command: ["sh", "-c", "while true; do if sh /backup/backup.sh; then sleep 86400; else sleep 3600; fi; done"]
+    environment:
+      PGHOST: postgres
+      PGUSER: webhook_owner
+      PGPASSWORD: ${WEBHOOK_OWNER_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-webhooks}
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /certs/ca.crt
+      PGSSLCERT: /certs/tls.crt
+      PGSSLKEY: /certs/tls.key
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}  # backup.sh refuses to run without it
+      BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
+    volumes:
+      - backups_split:/backups/local
+      # unset: a named volume on this machine, which backup.sh refuses (it checks the variable).
+      # Not the main stack's folder: both would prune it to seven files
+      - ${BACKUP_OFFSITE_DIR:-backups_offsite_unset}:/backups/offsite
+      - pki_backup:/certs:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    networks: [backend_net]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   ingestion-api:
     build: ./backend
     command: ["uvicorn", "webhooks.api.ingestion_app:app", "--host", "0.0.0.0", "--port", "8000",
@@ -176,6 +208,7 @@ services:
       WEBHOOK_KEY_PROVIDER: ${WEBHOOK_KEY_PROVIDER:-local}
       WEBHOOK_QUEUE_BACKEND: ${WEBHOOK_QUEUE_BACKEND:-postgres}  # postgres | kafka (NFR-SCAL-02)
       WEBHOOK_VALKEY_URL: rediss://valkey:6379/0?ssl_ca_certs=/certs/ca.crt&ssl_certfile=/certs/tls.crt&ssl_keyfile=/certs/tls.key
+      WEBHOOK_MAX_IN_FLIGHT_REQUESTS: ${WEBHOOK_MAX_IN_FLIGHT_REQUESTS:-100}  # per process; above it: 503
       WEBHOOK_RATE_IP_PER_MIN: ${WEBHOOK_RATE_IP_PER_MIN:-600}  # FR-OPS-05
       WEBHOOK_RATE_KEY_PER_MIN: ${WEBHOOK_RATE_KEY_PER_MIN:-1200}
       WEBHOOK_RATE_AUTH_PER_MIN: ${WEBHOOK_RATE_AUTH_PER_MIN:-20}
@@ -276,7 +309,7 @@ services:
     restart: unless-stopped
 
   dashboard-mtls:  # in the dashboard's network namespace: serves dashboard:3443
-    image: caddy:2.11-alpine
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     user: "1000:1000"
     network_mode: "service:dashboard"
     volumes:
@@ -294,7 +327,7 @@ services:
         restart: true  # a recreated dashboard has a new network namespace
 
   caddy:
-    image: caddy:2.11-alpine
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     user: "1000:1000"
     ports:
       - "127.0.0.1:${WEBHOOK_HTTP_PORT:-8000}:8080"
@@ -319,12 +352,15 @@ networks:
 
 volumes:
   pgdata_split:
+  backups_split:
+  backups_offsite_unset:
   pki_ca:  # the CA's private key: mounted by `certs` only
   pki_postgres:
   pki_valkey:
   pki_kafka:
   kafkadata_split:
   pki_migrate:
+  pki_backup:
   pki_ingestion_api:
   pki_management_api:
   pki_worker:

@@ -143,6 +143,7 @@ spec:
           env:
             - {name: WEB_CONCURRENCY, value: "4"}  # uvicorn processes (CR-10), up to 10 database connections each
             - {name: PROMETHEUS_MULTIPROC_DIR, value: /tmp/metrics}  # one /metrics for all processes
+            - {name: WEBHOOK_MAX_IN_FLIGHT_REQUESTS, value: "100"}  # per process; above it: 503
             - name: WEBHOOK_MTLS_CA
               value: /certs/ca.crt
             - name: WEBHOOK_MTLS_CERT

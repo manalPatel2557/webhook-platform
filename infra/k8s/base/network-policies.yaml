@@ -44,7 +44,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [ingestion-api, management-api, worker, migrate, partitions]
+                values: [ingestion-api, management-api, worker, migrate, partitions, backup]
         - namespaceSelector:  # the queue-depth query
             matchLabels:
               kubernetes.io/metadata.name: keda
@@ -83,6 +83,23 @@ spec:
       - key: app
         operator: In
         values: [migrate, partitions]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - {protocol: TCP, port: 5432}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backup
+spec:
+  podSelector:
+    matchLabels:
+      app: backup
   policyTypes: [Egress]
   egress:
     - to:

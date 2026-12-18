@@ -8,6 +8,7 @@ resources:
   - datastores.yaml
   - workloads.yaml
   - frontend.yaml
+  - backup.yaml
   - network-policies.yaml
   - keda-scaledobject.yaml
 configMapGenerator:  # names carry a content hash, so a changed file restarts its pods

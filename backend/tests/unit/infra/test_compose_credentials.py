@@ -36,7 +36,7 @@ def test_each_split_service_mounts_only_its_own_key() -> None:
     blocks = re.split(r"\n  (?=[a-z])", body)[1:]
     mounts = {b.split(":")[0]: re.findall(r"(pki_\w+):/", b) for b in blocks}
     issued = mounts.pop("certs")
-    assert len(issued) == len(set(issued)) == 11
+    assert len(issued) == len(set(issued)) == 12
     assert "pki_ca" not in [v for volumes in mounts.values() for v in volumes]
     shared = {"partitions": "pki_migrate", "dashboard-mtls": "pki_dashboard", "dashboard": None}
     for service, volumes in mounts.items():

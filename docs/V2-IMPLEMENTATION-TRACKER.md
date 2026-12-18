@@ -17,7 +17,7 @@ it and has only the GitHub evidence below.
 | V2-VERIFY-07 | Gap audit | Merged (PR 24) | `scripts/pq-smoke.sh`, all pass; 413 check in the split smoke |
 | V2-VERIFY-08 | Documents | Merged (PR 24) | Read against the code |
 | Deployment readiness | Signed images by digest, state encryption, backups, request limit, Kafka fair share (ADR-0036; ADR-0037 and 0038 are proposals only) | Merged (PR 35) | See "On GitHub" |
-| Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Code written 19 Dec 2026 | CI pending, not verified in a browser |
+| Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Code written 19 Dec 2026, not merged (draft PR 39) | CI passes on `5b94c06`: type check, 33 unit tests, audit, build, scanners. Not verified in a browser |
 
 The evidence for V2-VERIFY-01 to 08 is from each block; the final verification below supersedes it.
 

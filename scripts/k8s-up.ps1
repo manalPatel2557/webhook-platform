@@ -17,7 +17,7 @@ if ("$env:TF_VAR_state_passphrase".Length -lt 16) {  # never print it
 }
 
 # Run on the cluster's own Docker network: a container cannot use the kubeconfig's address, a port of this
-# PC. No --user as in ci.yml: files on a Windows mount have no Linux owner. "-e NAME" hands a variable on
+# PC. No --user as in ci.yml: it could not write a state that root made earlier. "-e NAME" hands a variable on
 # without its value appearing here, and leaves it out if it is not set.
 function Invoke-Tofu([string[]]$Arguments) {
     Invoke-Step docker (@("run", "--rm", "--network", "k3d-$Cluster", "-e", "HOME=/tmp",
@@ -26,6 +26,14 @@ function Invoke-Tofu([string[]]$Arguments) {
         "-v", "$($tofuKubeconfig.FullName):/kubeconfig:ro",
         "-v", "$((Resolve-Path infra/terraform).Path):/t", "-w", "/t",
         "ghcr.io/opentofu/opentofu:1.9.0") + $Arguments)
+}
+
+# The container writes as root, and WSL keeps to that: the user of k8s-up.sh's OpenTofu could not write the
+# same state. This opens only the Linux mode; Windows' own permissions still apply, and the state is encrypted.
+function Open-TofuFiles {
+    Invoke-Step docker @("run", "--rm", "--network", "none", "--entrypoint", "sh",
+        "-v", "$((Resolve-Path infra/terraform).Path):/t", "-w", "/t", "ghcr.io/opentofu/opentofu:1.9.0",
+        "-c", 'for f in .terraform terraform.tfstate*; do [ ! -e $f ] || chmod -R a+rwX $f; done')
 }
 
 $names = @(Invoke-Step k3d @("cluster", "list", "-o", "json") | Out-String | ConvertFrom-Json | ForEach-Object { $_.name })
@@ -48,8 +56,12 @@ try {
     Invoke-Step docker @("build", "-t", "webhook-platform/backup:local", "./infra/backup")
     Invoke-Step k3d @("image", "import", "webhook-platform/backend:local", "webhook-platform/dashboard:local", "webhook-platform/backup:local", "-c", $Cluster)
 
-    Invoke-Tofu @("init", "-input=false", "-lockfile=readonly")
-    Invoke-Tofu @("apply", "-input=false", "-auto-approve")
+    try {
+        Invoke-Tofu @("init", "-input=false", "-lockfile=readonly")
+        Invoke-Tofu @("apply", "-input=false", "-auto-approve")
+    } finally {  # also after a failed apply, which may have written a state
+        Open-TofuFiles
+    }
 
     Invoke-Step kubectl @("kustomize", "--load-restrictor", "LoadRestrictionsNone", "infra/k8s/base", "-o", $manifests.FullName)
     Invoke-Step kubectl @("-n", $ns, "delete", "job", "migrate", "--ignore-not-found")

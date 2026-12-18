@@ -56,4 +56,7 @@ STATEMENTS = [
     "ALTER FUNCTION lookup.pending_outbox_tenants(integer) OWNER TO webhook_lookup",
     "REVOKE ALL ON FUNCTION lookup.pending_outbox_tenants(integer) FROM PUBLIC",
     "GRANT EXECUTE ON FUNCTION lookup.pending_outbox_tenants(integer) TO webhook_worker",
+    # only the owner creates in this schema (C.5.4); a later migration that adds a lookup
+    # function grants this and revokes it again itself
+    "REVOKE CREATE ON SCHEMA lookup FROM webhook_lookup",
 ]

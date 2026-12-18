@@ -7,23 +7,24 @@
 # The api is reached through caddy on http://127.0.0.1:8000.
 # shortcut: database URLs are built from the passwords, so passwords must be URL-safe
 # (letters, digits, - _ . ~); switch to separate host/user/password settings if that bites.
-# init-roles.sh strips SUPERUSER from POSTGRES_USER (webhook_owner is a plain owner role, D3).
-# The role script runs only on an empty volume: after pulling M2, run docker compose down -v once.
+# Only the postgres service gets the bootstrap superuser's password (POSTGRES_PASSWORD); migrations
+# run as webhook_owner, a plain role (ADR-0032). init-roles.sh runs by itself only on an empty
+# volume; for one made before that, see docs/operator-guide.md, "Upgrading an older volume".
 services:
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-webhooks}
-      POSTGRES_USER: ${POSTGRES_USER:-webhook_owner}
+      POSTGRES_USER: webhook_bootstrap  # superuser, for init-roles.sh only (ADR-0032)
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      WEBHOOK_OWNER_PASSWORD: ${WEBHOOK_OWNER_PASSWORD:?set WEBHOOK_OWNER_PASSWORD in .env}
       WEBHOOK_APP_PASSWORD: ${WEBHOOK_APP_PASSWORD:?set WEBHOOK_APP_PASSWORD in .env}
       WEBHOOK_WORKER_PASSWORD: ${WEBHOOK_WORKER_PASSWORD:?set WEBHOOK_WORKER_PASSWORD in .env}
-      WEBHOOK_PLAIN_OWNER: "true"
     ports:
       - "127.0.0.1:5432:5432"   # bound to localhost only, never to the network
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # creates webhook_app, webhook_worker and webhook_lookup on first start (C.5.4)
+      # creates the owner, app, worker, lookup and backup roles on first start (C.5.4)
       - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -35,7 +36,7 @@ services:
     build: ./backend
     command: ["alembic", "upgrade", "head"]
     environment:
-      WEBHOOK_OWNER_DATABASE_URL: &owner_url postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+      WEBHOOK_OWNER_DATABASE_URL: &owner_url postgresql+asyncpg://webhook_owner:${WEBHOOK_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
     read_only: true
     cap_drop: [ALL]
     depends_on:
@@ -279,8 +280,8 @@ services:
     command: ["sh", "-c", "while true; do if sh /backup/backup.sh; then sleep 86400; else sleep 3600; fi; done"]
     environment:
       PGHOST: postgres
-      PGUSER: ${POSTGRES_USER:-webhook_owner}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGUSER: webhook_owner
+      PGPASSWORD: ${WEBHOOK_OWNER_PASSWORD}
       PGDATABASE: ${POSTGRES_DB:-webhooks}
       BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}  # backup.sh refuses to run without it
       BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
@@ -300,7 +301,7 @@ services:
     profiles: ["restore"]  # run on demand only, never by `up`
     command: ["python", "-m", "webhooks.cli.admin", "check-secrets"]
     environment:
-      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${RESTORE_DB:-webhooks_restore}
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:${WEBHOOK_OWNER_PASSWORD}@postgres:5432/${RESTORE_DB:-webhooks_restore}
       WEBHOOK_MASTER_KEY_FILE: /run/secrets/master_key
     secrets:
       - master_key

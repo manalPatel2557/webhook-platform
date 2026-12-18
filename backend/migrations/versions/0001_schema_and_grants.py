@@ -25,6 +25,9 @@ SCHEMAS = [
     "REVOKE CREATE ON SCHEMA public FROM PUBLIC",  # the PostgreSQL 15+ default, stated anyway
     "CREATE SCHEMA lookup",  # lookup functions (migration 0002); only the owner creates here
     "REVOKE ALL ON SCHEMA lookup FROM PUBLIC",
+    # a plain owner may hand a function to webhook_lookup only while that role has CREATE here;
+    # 0019, the last migration that does so, takes it back (ADR-0032)
+    "GRANT CREATE ON SCHEMA lookup TO webhook_lookup",
 ]
 
 TABLES = [

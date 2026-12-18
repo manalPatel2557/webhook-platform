@@ -17,11 +17,11 @@ services:
       - ssl_ca_file=/certs/ca.crt
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-webhooks}
-      POSTGRES_USER: ${POSTGRES_USER:-webhook_owner}
+      POSTGRES_USER: webhook_bootstrap  # superuser, for init-roles.sh only (ADR-0032)
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      WEBHOOK_OWNER_PASSWORD: ${WEBHOOK_OWNER_PASSWORD:?set WEBHOOK_OWNER_PASSWORD in .env}
       WEBHOOK_APP_PASSWORD: ${WEBHOOK_APP_PASSWORD:?set WEBHOOK_APP_PASSWORD in .env}
       WEBHOOK_WORKER_PASSWORD: ${WEBHOOK_WORKER_PASSWORD:?set WEBHOOK_WORKER_PASSWORD in .env}
-      WEBHOOK_PLAIN_OWNER: "true"
     volumes:
       - pgdata_split:/var/lib/postgresql/data
       - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
@@ -45,7 +45,7 @@ services:
     build: ./backend
     command: ["alembic", "upgrade", "head"]
     environment:
-      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook_owner}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner:${WEBHOOK_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-webhooks}
     read_only: true
     cap_drop: [ALL]
     networks: [backend_net]

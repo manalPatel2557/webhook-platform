@@ -117,8 +117,8 @@ FUNCTIONS = [
       $$""",
 ]
 
-# shortcut: a superuser owner may hand functions to a role without CREATE on the schema;
-# once webhook_owner is a plain role (M7) it needs membership in webhook_lookup for this.
+# webhook_owner is a plain role: this needs its membership in webhook_lookup (init-roles.sh) and
+# webhook_lookup's CREATE on the schema (0001 until 0019).
 OWNERSHIP = [
     "ALTER FUNCTION lookup.lookup_api_key(text) OWNER TO webhook_lookup",
     "ALTER FUNCTION lookup.lookup_session(bytea) OWNER TO webhook_lookup",

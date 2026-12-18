@@ -2,16 +2,12 @@
 import { useEffect, useState } from "react";
 import { session } from "@/lib/api";
 import { addPasskey, passkeysSupported } from "@/lib/passkey";
-
-type Me = { user: { email: string }; memberships: { tenant_id: string; tenant_name: string; role: string }[] };
+import { useMe } from "@/lib/useMe";
 
 export default function Nav() {
-  const [me, setMe] = useState<Me | null>(null);
+  const me = useMe();
   const [canPasskey, setCanPasskey] = useState(false); // known only in the browser
-  useEffect(() => {
-    setCanPasskey(passkeysSupported());
-    session("GET").then(async (r) => (r.ok ? setMe(await r.json()) : (window.location.href = "/login")));
-  }, []);
+  useEffect(() => setCanPasskey(passkeysSupported()), []);
   const pick = async (tenant_id: string) => {
     await session("PUT", { tenant_id });
     window.location.href = "/";
@@ -20,6 +16,7 @@ export default function Nav() {
     <nav>
       <strong>Webhooks</strong>
       <a href="/">Applications</a>
+      <a href="/event-types">Event types</a>
       <a href="/keys">API keys</a>
       <a href="/members">Members</a>
       <a href="/audit">Audit log</a>

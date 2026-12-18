@@ -6,6 +6,7 @@ name: CI
 # stacks: the split mTLS stack; Kafka, Valkey and S3 with outages; post-quantum TLS; a script each.
 # manifests: the Kubernetes manifests build and the OpenTofu configuration is valid.
 # dashboard: TypeScript check, unit tests, npm audit and production build of the dashboard.
+# e2e: the dashboard in a real browser, on the whole Compose stack (CR-26).
 # ci-ok: single aggregate status check for branch protection when path filters skip unchanged areas.
 on:
   push:
@@ -294,15 +295,79 @@ jobs:
       - name: Build
         run: npm run build
 
+  e2e:  # CR-26; a change to the dashboard alone skips `fast`, and this still runs
+    needs: [changes, fast]
+    if: >-
+      !cancelled() && (needs.fast.result == 'success' || needs.fast.result == 'skipped') &&
+      (github.event_name == 'push' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.dashboard == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Throwaway settings and master key
+        run: |
+          work="$RUNNER_TEMP/e2e"
+          mkdir -p "$work"
+          rand() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+          head -c 32 /dev/urandom | base64 >"$work/master.key"
+          chmod 644 "$work/master.key"  # a Compose file secret keeps the host file's owner and mode
+          {
+            for v in POSTGRES_PASSWORD WEBHOOK_OWNER_PASSWORD WEBHOOK_APP_PASSWORD WEBHOOK_WORKER_PASSWORD \
+              WEBHOOK_CURSOR_KEY; do echo "$v=$(rand)"; done
+            echo "WEBHOOK_MASTER_KEY_FILE=$work/master.key"
+            echo "WEBHOOK_DEV_MODE=true"  # the receiver speaks plain HTTP
+            echo "WEBHOOK_KAFKA_DESTINATIONS=true"  # the form is tested; no broker is called
+            echo "WEBHOOK_RATE_AUTH_PER_MIN=1000"  # every test signs in from one address
+          } >"$work/env"
+          # read by every docker compose command below; the overlay adds a receiver that answers 200
+          {
+            echo "COMPOSE_PROJECT_NAME=whe2e"
+            echo "COMPOSE_ENV_FILES=$work/env"
+            echo "COMPOSE_FILE=docker-compose.yml:tools/load-tests/compose.bench.yml"
+          } >>"$GITHUB_ENV"
+      - name: Start the stack
+        run: docker compose up -d --build --quiet-pull --wait --wait-timeout 300
+      - name: Wait for the API and the dashboard behind the proxy
+        run: |
+          for path in readyz login; do
+            n=0
+            until curl -fsS -o /dev/null "http://127.0.0.1:8000/$path"; do
+              n=$((n + 1)); [ "$n" -lt 60 ] || { echo "/$path does not answer"; exit 1; }
+              sleep 1
+            done
+          done
+      - name: Browser tests  # the image of the @playwright/test version in dashboard/package.json
+        run: >-
+          docker run --rm --network host --ipc host -e CI=true -e E2E_BASE_URL=http://127.0.0.1:8000
+          -v "$PWD/dashboard:/work" -w /work
+          mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+          sh -c "npm ci --no-audit --no-fund && npx playwright test"
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color --tail 50
+      - name: Keep the report and traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: e2e-report
+          path: |
+            dashboard/playwright-report/
+            dashboard/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Remove the stack
+        if: always()
+        run: docker compose down -v --remove-orphans
+
   ci-ok:
-    needs: [changes, fast, integration, integration-kafka, stacks, manifests, dashboard]
+    needs: [changes, fast, integration, integration-kafka, stacks, manifests, dashboard, e2e]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Aggregate CI results
         run: |
           for r in "${{ needs.changes.result }}" "${{ needs.fast.result }}" "${{ needs.integration.result }}" \
-            "${{ needs.integration-kafka.result }}" "${{ needs.stacks.result }}" "${{ needs.manifests.result }}" "${{ needs.dashboard.result }}"; do
+            "${{ needs.integration-kafka.result }}" "${{ needs.stacks.result }}" "${{ needs.manifests.result }}" "${{ needs.dashboard.result }}" \
+            "${{ needs.e2e.result }}"; do
             if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
               echo "CI failed: job result=$r"
               exit 1

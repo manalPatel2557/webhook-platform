@@ -57,8 +57,8 @@ async def uow(database: None) -> AsyncIterator[SqlUnitOfWork]:
     await engine.dispose()
 
 
-@pytest.fixture
-async def shop(owner: asyncpg.Connection) -> Shop:
+async def _new_shop(owner: asyncpg.Connection) -> Shop:
+    """A tenant of its own, with an application and one message."""
     s = Shop(new_id("ten"), new_id("app"), new_id("msg"))
     await owner.execute("SELECT * FROM maintain_attempt_partitions(current_date, 1, 90)")
     await owner.execute("INSERT INTO tenants (id, name) VALUES ($1, 'Shop')", s.tenant)
@@ -73,6 +73,11 @@ async def shop(owner: asyncpg.Connection) -> Shop:
         s.app,
     )
     return s
+
+
+@pytest.fixture
+async def shop(owner: asyncpg.Connection) -> Shop:
+    return await _new_shop(owner)
 
 
 async def _endpoint(

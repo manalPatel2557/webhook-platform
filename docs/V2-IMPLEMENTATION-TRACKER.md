@@ -18,6 +18,11 @@ it and has only the GitHub evidence below.
 | V2-VERIFY-08 | Documents | Merged (PR 24) | Read against the code |
 | Deployment readiness | Signed images by digest, state encryption, backups, request limit, Kafka fair share (ADR-0036; ADR-0037 and 0038 are proposals only) | Merged (PR 35) | See "On GitHub" |
 | Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Code written 19 Dec 2026, not merged (draft PR 39) | CI passes on `5b94c06`: type check, 33 unit tests, audit, build, scanners. Checked in a browser on a fresh Compose stack, 19 Dec 2026: pass after four fixes. Not checked: a delivery that succeeds, real S3 or Kafka |
+| PR 3, block 1 | Reliability suite on the PostgreSQL and Kafka queues, CI job `integration-kafka` (NFR-SCAL-02) | Code written 19 Dec 2026, CI pending, not verified | None |
+| PR 3, block 2 | A tenant alone with due work leaves a tenth of a worker's send slots free (NFR-REL-03, ADR-0028) | Code written 19 Dec 2026, CI pending, not verified | None. The benchmark that missed the target was not repeated |
+| PR 3, block 3 | Overload test of `WEBHOOK_MAX_IN_FLIGHT_REQUESTS` on the real application (FR-OPS-06) | Code written 19 Dec 2026, CI pending, not verified | None |
+| PR 3, block 4 | Browser end-to-end tests of the dashboard, CI job `e2e` (CR-26) | Code written 19 Dec 2026, CI pending, not verified | None |
+| PR 3, block 5 | Production deployment guide, known limits in the README | Code written 19 Dec 2026, CI pending, not verified | None. Commands read against the code, not run |
 
 The evidence for V2-VERIFY-01 to 08 is from each block; the final verification below supersedes it.
 

@@ -27,3 +27,9 @@ textarea, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; 
 pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
 .stack label { display: block; margin-bottom: 8px; }
 .stack input:not([type="checkbox"]), .stack select, .stack textarea { display: block; width: 100%; max-width: 640px; }
+.chart { display: block; width: 100%; max-width: 760px; background: #fff; }
+.chart path { fill: var(--accent); }
+.chart .hit { fill: transparent; }
+.chart g:hover .hit { fill: var(--line); }
+.chart line { stroke: var(--line); }
+.chart text { fill: var(--muted); font-size: 11px; }

@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { session } from "@/lib/api";
 import { addPasskey, passkeysSupported } from "@/lib/passkey";
+import { isManager } from "@/lib/role";
 import { useMe } from "@/lib/useMe";
 
 export default function Nav() {
@@ -20,6 +21,7 @@ export default function Nav() {
       <a href="/keys">API keys</a>
       <a href="/members">Members</a>
       <a href="/audit">Audit log</a>
+      {isManager(me?.role) && <a href="/usage">Usage</a>}
       <span className="spacer" />
       {me && me.memberships.length > 1 && (
         <select aria-label="Tenant" onChange={(e) => pick(e.target.value)} defaultValue="">

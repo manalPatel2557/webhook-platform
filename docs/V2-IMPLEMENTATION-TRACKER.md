@@ -59,7 +59,7 @@ The evidence for V2-VERIFY-01 to 08 is from each block; the final verification b
 | KEDA under k6 (50 messages/s, 3 min) | 1 to 10 workers and 1 to 4 proxies in about 50 s; 8,968 of 8,968 accepted; no restarts; back to one afterwards in an earlier run. Delivery kept its known limit of about 25/s for two endpoints, so a backlog was left when the cluster was removed |
 | Benchmarks | `docs/benchmarks-v2.md`, run 7 |
 
-Not run: `k8s-up.ps1` (this PC's Application Control policy blocks `tofu.exe`; it now uses the Docker image, not yet run).
+Not run then: `k8s-up.ps1`; see "Local checks" below.
 
 ## On GitHub, 18 December 2026
 
@@ -76,20 +76,41 @@ Not run: `k8s-up.ps1` (this PC's Application Control policy blocks `tofu.exe`; i
 
 `split-smoke` failed on PRs 27 and 30 because the probe used ingestion before it was listening (502). It now waits for it (PR 35).
 
+## Local checks, 18 December 2026
+
+What GitHub cannot run, on `main` at `44b336c` plus the fixes named here. Each ran once unless the row says otherwise.
+
+| Check | Result |
+| --- | --- |
+| `k8s-up.sh` without `TF_VAR_state_passphrase` | Pass: refuses with a clear message, exit 1, no cluster made |
+| `k8s-up.sh` with it, as merged in PR 35 | **Fail:** Windows Application Control blocked `terraform-provider-kubernetes.exe`, so `tofu apply` stopped before it wrote a state. `init` had also added hashes to `.terraform.lock.hcl` (restored) |
+| `k8s-up.sh`, new version (OpenTofu through WSL from Git Bash), on the cluster and state of `k8s-up.ps1` | **Fail:** `Error acquiring the state lock: open terraform.tfstate: permission denied`. `k8s-up.ps1` writes the state as root from its container, and the WSL user may not write it. `init` and the provider worked; state and lock file unchanged. Not tried from nothing |
+| `k8s-up.ps1` from nothing | Pass in 8 min, OpenTofu 1.9.0 in Docker |
+| State encryption | Pass: the new state holds `encrypted_data`, no plain text, no `terraform.tfstate.backup`. Migrating an older plain-text state was not tried |
+| `k8s-smoke.sh` | Pass, 29 of 29, 1 to 10 workers. It leaves 30,000 jobs retrying to a host that does not exist, which kept about 12 of 16 cores busy until they were deleted |
+| Backup CronJob, as merged in PR 35 | **Fail:** `pg_dump` ran before the network policies had reached the new pod, was refused, and the job slept an hour before its next try. Measured: no answer from postgres for about the first second |
+| Backup CronJob, fixed (it waits for postgres, at most about a minute) | Pass in 6 s: one `.dump.age` on each volume, identical, with an age header. Both volumes are on one disk here. No restore tried |
+| Split-stack backup (`--profile backup`) | Pass: an encrypted dump on the volume and in `BACKUP_OFFSITE_DIR`; the container sees only `ca.crt`, `tls.crt` and `tls.key`. No restore tried |
+| Request limit, main stack, limit 2, 4 processes, 20 parallel POSTs | Pass: 6 answered 202 and 14 answered 503 `unavailable`, all 14 logged by the limit; `/healthz` and `/readyz` 200 throughout; the next request 202. With the limit back at 100, 20 of 20 answered 202 |
+| `QUEUE=kafka sh scripts/split-smoke.sh` | Pass, 38 of 38; every pointer acknowledged by the broker |
+| Admission (ADR-0036): policy-controller chart 0.10.8, release manifests of `44b336c` | Pass: the signed backend image was admitted and ran; its unsigned linux/amd64 part, same content, was refused (`no signatures found`) and accepted in a namespace without the policy. The release rolled out on the signed GHCR images; postgres, valkey and caddy restarted under the policy |
+
+Docker Desktop restarted its engine twice during the cluster backup check, the second time for a WSL setting. The passing backup runs are from after that.
+
 ## Open gates and known limits
 
 | Item | State |
 | --- | --- |
 | NFR-SCAL-02 "reliability suite run on both queues" | **Open.** Outage, recovery and delivery on Kafka are tested; the whole reliability suite runs on PostgreSQL only |
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
-| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. Digests: the release overlay pins our images, rendered on GitHub but not deployed. Admission policy (ADR-0036, proposed): written, not tried on a cluster |
+| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. ADR-0036 is still proposed, and closing this is the author's decision |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
 | NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag) |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
-| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it); PR 35 had no test for it, one was written afterwards (`test_request_limit.py`). It has not run under load |
+| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it), seen working with 20 parallel requests, not under that load |
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
-| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. PR 35 adds a backup service (profile `backup`): never started, no restore from it tried. OpenBao: ADR-0038 proposed, no code |
-| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. PR 35 adds a backup CronJob and state encryption: checked only by the `manifests` job; no backup, restore or state migration tried. Pods may resolve public names: ADR-0037 proposed, no code |
+| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working once; no restore from it tried. OpenBao: ADR-0038 proposed, no code |
+| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix; no restore from it tried. Pods may resolve public names: ADR-0037 proposed, no code |
 | Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does, seen working. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |

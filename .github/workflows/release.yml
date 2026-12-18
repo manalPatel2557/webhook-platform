@@ -56,7 +56,7 @@ jobs:
           tags: ${{ env.IMAGE_REPO }}:${{ github.sha }}
 
       - name: Generate SBOM (Syft)
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610  # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: >-
             ${{ github.event_name == 'pull_request' && format('{0}:{1}', env.IMAGE_REPO, github.sha) || format('{0}@{1}', env.IMAGE_REPO, steps.build.outputs.digest) }}

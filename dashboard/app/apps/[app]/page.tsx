@@ -42,6 +42,7 @@ export default function AppPage({ params }: { params: Promise<{ app: string }> }
 
         <InboundSources app={app} writer={writer} />
 
+        {writer && <>
         <h2>Customer portal</h2>
         <div className="card">
           <p className="muted">A link is valid for 10 minutes and works once. Give it only to this application&apos;s customer.</p>
@@ -53,6 +54,7 @@ export default function AppPage({ params }: { params: Promise<{ app: string }> }
           </button>
           {link && <p className="secret mono">{link}</p>}
         </div>
+        </>}
 
         <h2>Recent messages</h2>
         <table>

@@ -29,7 +29,7 @@ export default function Usage() {
           <>
             <div className="card">
               <p>Plan: <strong>{data.plan}</strong></p>
-              <p>Messages this month (UTC): {monthMessages(data.data, until).toLocaleString()} of {limit(data.limits.monthly_messages)}</p>
+              <p>Messages this month (UTC): {monthMessages(data.data, until).toLocaleString()} (limit: {data.limits.monthly_messages?.toLocaleString() ?? "none"})</p>
               <p>Application limit: {limit(data.limits.applications)} · Endpoint limit: {limit(data.limits.endpoints)}</p>
             </div>
 

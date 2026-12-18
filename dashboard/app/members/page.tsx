@@ -24,6 +24,7 @@ export default function Members() {
     run(async () => {
       const joined = await api<{ tenant_id: string }>("/members/invitations/accept", "POST", f);
       await session("PUT", { tenant_id: joined.tenant_id });
+      window.location.reload(); // another tenant, another role: the nav must ask again
     });
   };
   return (

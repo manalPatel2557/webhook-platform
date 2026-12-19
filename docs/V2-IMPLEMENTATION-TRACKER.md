@@ -117,8 +117,10 @@ with the writers stopped. "Identical" compares every row of the 37 tables, the s
 
 - Not covered: a database of real size (the dumps are about 200 kB), so the 1-hour RTO is not shown; off-site storage that is really
   separate; the operator's own offline keys.
-- The operator guide has no restore steps for the cluster. The test used a pod of its own. `k8s-up` migrates the new database, so the
-  autoscalers and applications had to be stopped and `webhooks` dropped first; the guide's check for an empty database would refuse that.
+- The operator guide had no restore steps for the cluster, so this test used a pod of its own. Section 9 now has them, with
+  `infra/k8s/restore.yaml`. Its commands for steps 2 to 7 then ran unchanged on another k3d cluster that was still running: all pass, and a change
+  made after the backup was undone. Not run from the guide: step 1 for a lost cluster (the table covers it with other commands) and
+  the release overlay.
 - Copy a dump into a pod with `kubectl cp` and compare its checksum. `kubectl exec -i ... cat` cut it short in 8 of 8 tries here; `age`
   refused the damaged file.
 
@@ -158,5 +160,5 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
 | Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working, and a restore from it passed on 19 Dec 2026. OpenBao: ADR-0038 proposed, no code |
-| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix, and a restore from it passed on 19 Dec 2026; the guide has no steps for it. Pods may resolve public names: ADR-0037 proposed, no code |
+| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix, and a restore from it passed on 19 Dec 2026 (steps in the operator guide, section 9). Pods may resolve public names: ADR-0037 proposed, no code |
 | Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does. Its pip-tools version was seen working on PRs 27 and 30; the rewrite with uv is merged (PR 38) but has not run yet: no Dependabot pip PR has come since. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |

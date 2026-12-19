@@ -1,0 +1,113 @@
+# DR-11, DR-14: restores a backup inside the cluster. Not part of base/: apply it by hand, one step at a
+# time, as docs/operator-guide.md, section 9, says. Both reach postgres under existing network policies.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: restore  # a place to run infra/backup/restore.sh from, with the age private key mounted
+  namespace: webhook-platform
+  labels: {app: backup, step: restore}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: restore
+      image: webhook-platform/backup:local
+      imagePullPolicy: Never
+      command: ["sleep", "86400"]
+      env:
+        - {name: PGHOST, value: postgres}
+        - {name: PGUSER, value: webhook_owner}
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef: {name: webhook-secrets, key: owner_password}
+        - {name: PGSSLMODE, value: verify-full}
+        - {name: PGSSLROOTCERT, value: /certs/ca.crt}
+        - {name: PGSSLCERT, value: /certs/tls.crt}
+        - {name: PGSSLKEY, value: /certs/tls.key}
+        - {name: BACKUP_AGE_IDENTITY_FILE, value: /age/identity}
+      volumeMounts:
+        - {name: certs, mountPath: /certs, readOnly: true}
+        - {name: age, mountPath: /age, readOnly: true}
+        - {name: offsite, mountPath: /backups/offsite}
+        - {name: tmp, mountPath: /tmp}
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 256Mi}
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+  volumes:
+    - name: certs
+      secret: {secretName: mtls-backup, defaultMode: 0440}
+    - name: age
+      secret: {secretName: restore-age, defaultMode: 0440}
+    - name: offsite
+      persistentVolumeClaim: {claimName: backup-offsite}
+    - name: tmp
+      emptyDir: {medium: Memory, sizeLimit: 64Mi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore-check  # opens every signing secret in webhooks_restore with the cluster's master key
+  namespace: webhook-platform
+  labels: {step: check}
+spec:
+  backoffLimit: 3  # the network policies reach a new pod about a second late
+  template:
+    metadata:
+      labels: {app: migrate}
+    spec:
+      restartPolicy: Never  # keeps each try's pod, so its log can be read
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restore-check
+          image: webhook-platform/backend:local
+          imagePullPolicy: Never
+          command: ["python", "-m", "webhooks.cli.admin", "check-secrets"]
+          env:
+            - name: OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: webhook-secrets, key: owner_password}
+            - name: WEBHOOK_OWNER_DATABASE_URL
+              value: postgresql+asyncpg://webhook_owner:$(OWNER_PASSWORD)@postgres:5432/webhooks_restore
+            - {name: WEBHOOK_MASTER_KEY_FILE, value: /keys/master_key}
+            - {name: PGSSLMODE, value: verify-full}
+            - {name: PGSSLROOTCERT, value: /certs/ca.crt}
+            - {name: PGSSLCERT, value: /certs/tls.crt}
+            - {name: PGSSLKEY, value: /certs/tls.key}
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+            - {name: keys, mountPath: /keys, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: certs
+          secret: {secretName: mtls-migrate, defaultMode: 0440}
+        - name: keys
+          secret:
+            secretName: webhook-secrets
+            defaultMode: 0440
+            items: [{key: master_key, path: master_key}]

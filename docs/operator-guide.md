@@ -375,6 +375,91 @@ seven kept, a failed run retried after an hour. Until these steps are done it fa
 
 Such a manual job is not covered by `concurrencyPolicy`: do not start one while a scheduled run is active.
 
+### Restoring in the cluster (DR-11, DR-14)
+
+The backup is restored into a new database, checked there, and only then put in the place of `webhooks`,
+which is renamed and kept. The applications are down from step 2 to step 6. Messages accepted after the
+backup are lost, as in section 1.
+
+You need the backup file, the age private key and the master key the backup was made under. Run the
+commands from the repository root, in one shell.
+
+**1. The cluster.** If it still runs, go on. If it is lost, make a new one first: set `TF_VAR_master_key` to
+the saved master key, as you set the state's passphrase above, then run `k8s-up`. Keep `TF_VAR_master_key` set
+for **every** later run of that cluster: without it `k8s-up` puts a newly generated key in its place, and the
+stored signing secrets no longer open. Then name your files:
+
+```sh
+export KUBECONFIG=/path/to/kubeconfig      # k8s-up prints it
+export MSYS_NO_PATHCONV=1                  # for Git Bash on Windows; harmless elsewhere
+k="kubectl -n webhook-platform"
+BACKUP_DIR=/path/to/folder                 # where the backup file is
+DUMP=webhooks-<time>.dump.age
+AGE_KEY=/path/to/age-identity.txt
+```
+
+**2. Stop the applications, the autoscalers and the scheduled backup.** No backup job may be running.
+
+```sh
+$k patch cronjob backup -p '{"spec":{"suspend":true}}'
+$k delete scaledobject --all
+$k scale deployment -l tier=app --replicas=0
+$k wait --for=delete pod -l 'app in (worker,ingestion-api,management-api,partitions)' --timeout=120s
+```
+
+**3. Start the restore pod and copy the backup in.** Skip the `cp` if the file is already on the `backup-offsite`
+volume. The two checksums must be equal. Use `kubectl cp`: `kubectl exec -i ... cat` was seen to cut files short.
+
+```sh
+$k create secret generic restore-age --from-file=identity="$AGE_KEY"
+$k apply -f infra/k8s/restore.yaml -l step=restore
+$k wait --for=condition=Ready pod/restore --timeout=120s
+(cd "$BACKUP_DIR" && $k cp "$DUMP" "restore:/backups/offsite/$DUMP" && sha256sum "$DUMP")
+$k exec restore -- sha256sum "/backups/offsite/$DUMP"
+```
+
+**4. Restore and check.** The check must print `failed: 0` and at least one secret opened. If it fails, stop
+here: the master key is the wrong one, and `webhooks` has not been touched.
+
+```sh
+$k exec restore -- sh /backup/restore.sh "/backups/offsite/$DUMP" webhooks_restore
+$k delete job restore-check --ignore-not-found
+$k apply -f infra/k8s/restore.yaml -l step=check
+$k wait --for=condition=complete job/restore-check --timeout=120s
+$k logs job/restore-check
+```
+
+**5. Swap the databases.** If this reports that `webhooks` is being accessed by other users, something from
+step 2 still runs.
+
+```sh
+$k exec restore -- psql -d postgres -v ON_ERROR_STOP=1 --single-transaction \
+  -c 'ALTER DATABASE webhooks RENAME TO webhooks_before_restore' \
+  -c 'ALTER DATABASE webhooks_restore RENAME TO webhooks'
+```
+
+**6. Start everything again.** Run `k8s-up` with the same `TF_VAR_*` values as before. It also migrates a
+backup made by an older version. Then:
+
+```sh
+$k patch cronjob backup -p '{"spec":{"suspend":false}}'
+$k wait --for=condition=Ready scaledobject --all --timeout=120s
+$k get deployment
+```
+
+Sign in, open an endpoint and send it a test message. On a new cluster also do step 3 of "Backups in the cluster".
+
+**7. Clean up.** The first command deletes the replaced database for good: run it only when you are sure of
+the restored one. The others remove the age private key from the cluster; do not leave it there.
+
+```sh
+$k exec restore -- dropdb webhooks_before_restore
+$k delete pod/restore job/restore-check secret/restore-age
+```
+
+With the release overlay, use the image references from its `release.yaml` in `infra/k8s/restore.yaml`, leave out
+`imagePullPolicy`, and in step 6 deploy the overlay instead of running `k8s-up`.
+
 ### Release images (NFR-SEC-11)
 
 `infra/k8s/overlays/release` runs the signed GHCR images by digest, and the cluster refuses unsigned
@@ -445,7 +530,8 @@ proposed, not built, in [ADR-0038](adr/0038-openbao-in-the-split-stack.md).
 
 On Kubernetes follow "Backups in the cluster" in section 9. Restores from a cluster and
 a split-stack backup passed once, with little data: see "Restore test" in the
-[tracker](V2-IMPLEMENTATION-TRACKER.md). There are no written steps for a restore in the cluster yet.
+[tracker](V2-IMPLEMENTATION-TRACKER.md). For the cluster follow
+"Restoring in the cluster" in section 9.
 
 ### What to watch
 

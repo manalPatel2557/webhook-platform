@@ -15,6 +15,49 @@ V2 performance comparison across three topologies under laptop conditions
    API CPU (~34 ms/msg under 4 uvicorn workers).
 2. `tools/load-tests/run-v2-bench.sh` runs the five scenarios of run 4 and needs Docker only.
 
+## Run 8: noisy neighbour on the Kafka queue, 19 December 2026 (NFR-REL-03)
+
+Repeats the scenario that run 7 missed, on `c888734`, with the fair-share changes of PRs 35 and 40. Same laptop, load and settings as
+run 7, but three pairs of runs, each half on a fresh stack. Tenant B sends 5/s to healthy endpoints: alone, then while tenant A
+sends 50/s to endpoints that answer 500. **The target (a rise under 5%) was met in two pairs and missed in one, so it is not met reliably.**
+
+| Measure | Run 7 | Pair 1 | Pair 2 | Pair 3 |
+| --- | --- | --- | --- | --- |
+| B's p95 lag, alone | 242 ms | 215 ms | 212 ms | 212 ms |
+| B's p95 lag, with A | 1,685 ms | 355 ms | 212 ms | 219 ms |
+| Rise (target < 5%) | +596% | **+65%** | -0.1% | +3% |
+| B's API p95, alone / with A | 65 / 4,700 ms | 38 / 325 ms | 51 / 66 ms | 71 / 67 ms |
+| API CPU, one sample at the end of B's load | 357% | 206% | 107% | 111% |
+
+- Every run is complete: all of B's deliveries succeeded, all of A's messages were accepted, and every pointer written was published and consumed.
+- **An earlier series is discarded:** +212%, +23% and +9%, measured while the laptop ran on battery. This one ran on mains power,
+  checked before every stack. Whether run 7 ran on battery is not known.
+- Method: the `lag` and `noisy` steps of `run-v2-bench.sh kafka`, three times, without publishing PostgreSQL's port (5432 was in use).
+
+### Where the lag comes from
+
+A second series, also on mains power, timed each stage of B's deliveries and every SQL statement. The added timing slows the stack a
+little, so compare these figures only with each other. Each figure is a fresh stack.
+
+| Setup | B's p95 lag | Average | Against B alone | Time in `lookup.due_tenants` |
+| --- | --- | --- | --- | --- |
+| Kafka, B alone | 219, 215, 214 ms | 216 ms | | 15 s |
+| Kafka, with A | 234, 273, 245 ms | 251 ms | **+16%** | 49 to 61 s |
+| Kafka, with A, cheaper `due_tenants` | 230, 219, 220 ms | 223 ms | +3% | 8 to 9 s |
+| Kafka, with A at 25/s | 223, 211 ms | 217 ms | +1% | 27 to 29 s |
+| PostgreSQL queue, with A | 252, 247, 249 ms | 249 ms | not measured | 23 to 24 s |
+
+- **Main contributor: `lookup.due_tenants`**, which each worker calls to find tenants with due work. While A's endpoints are blocked, it
+  reads through A's whole backlog (about 3,500 blocks a call) to find nothing to send, and PostgreSQL plans the query again on every call.
+- **Why Kafka suffers more:** arriving pointers wake the workers, so they call it about 4,750 times a run, against 3,350 on the PostgreSQL
+  queue. The outbox adds load to the same database. No single stage explains the rise: the API's transaction, the pick-up
+  and the start of the attempt all get slower.
+- The cheaper version skips tenants without a usable endpoint and keeps its query plan. It was changed only in the throwaway database, and
+  the two changes were not tested apart. **The product code still has the original.**
+- **Spikes are not fully explained.** In every Kafka run with A at full load the laptop's clock speed fell at some point; in the worst run B's
+  p95 reached 587 ms in that stretch. The PostgreSQL and half-load runs had no such drop. That is a match in time, not proof.
+- Two or three runs per setup, on one laptop: the ranges of the normal and the cheaper version do not overlap, but it is a small sample.
+
 ## Run 7: final verification, 18 December 2026
 
 Run 4's conditions and scenarios ([docs/benchmarks.md](benchmarks.md): laptop, 4 API processes, 4 workers, 2
@@ -39,7 +82,7 @@ What it shows:
   (1,000/s, < 0.1% errors). The API processes use all of their CPU (about 400%).
 - **The Kafka queue is slower than the PostgreSQL queue here.** It adds a broker and an outbox write to the same
   PostgreSQL transaction. It also missed noisy-neighbour isolation: tenant A's load raised the API's CPU to 357%
-  (PostgreSQL queue: 69%). Not diagnosed, and from one run.
+  (PostgreSQL queue: 69%). Not diagnosed, and from one run. Repeated in run 8 below.
 - **The split stack** costs about 20% of sustained ingestion against the single stack.
 - **Lease recovery after a worker kill was not exercised:** the killed worker held no job in any run. Nothing was lost
   or delivered twice. Run 6 exercised it (60 s).

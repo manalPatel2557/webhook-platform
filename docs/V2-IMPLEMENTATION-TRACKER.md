@@ -20,7 +20,7 @@ PR 39 a browser check.
 | Deployment readiness | Signed images by digest, state encryption, backups, request limit, Kafka fair share (ADR-0036; ADR-0037 and 0038 are proposals only) | Merged (PR 35) | See "On GitHub" |
 | Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Merged (PR 39) | CI passes: type check, 33 unit tests, audit, build, scanners. Checked in a browser on a fresh Compose stack, 19 Dec 2026: pass after four fixes. A delivery that succeeds is covered since by the `e2e` job (PR 40). Not checked: real S3 or Kafka |
 | PR 3, block 1 | Reliability suite on the PostgreSQL and Kafka queues, CI job `integration-kafka` (NFR-SCAL-02) | Merged (PR 40) | `integration-kafka`: 8 passed, 4 tests on each queue |
-| PR 3, block 2 | A tenant alone with due work leaves a tenth of a worker's send slots free (NFR-REL-03, ADR-0028) | Merged (PR 40) | Its tests pass in CI, on both queues. The benchmark that missed the target was not repeated |
+| PR 3, block 2 | A tenant alone with due work leaves a tenth of a worker's send slots free (NFR-REL-03, ADR-0028) | Merged (PR 40) | Its tests pass in CI, on both queues. The benchmark was repeated on 19 Dec 2026 and does not meet the target reliably: see "Open gates" |
 | PR 3, block 3 | Overload test of `WEBHOOK_MAX_IN_FLIGHT_REQUESTS` on the real application (FR-OPS-06) | Merged (PR 40) | Its tests pass in CI |
 | PR 3, block 4 | Browser end-to-end tests of the dashboard, CI job `e2e` (CR-26) | Merged (PR 40) | `e2e`: 9 passed, one of them added by PR 41 |
 | PR 3, block 5 | Production deployment guide, known limits in the README | Merged (PR 40) | Commands read against the code, not run |
@@ -144,6 +144,31 @@ On a throwaway k3d cluster: the `release-manifests` artifact of `main` at `c8887
 - KEDA reports `Target resource doesn't exist` at first, because its ScaledObjects are applied one stage before the Deployments. Both
   became ready without help within 3 minutes.
 
+## Overload test, 19 December 2026
+
+The load that ran the ingestion pod out of memory on 18 December, on the code of `fd22d79`: 100 messages/s to 10 endpoints (1,000
+deliveries/s) for 3 minutes, on a throwaway k3d cluster on this PC, on mains power. API rate limits raised, development mode on, and a
+local receiver. Each run was followed by 30 s at 5 messages/s.
+
+| Measure | Run 1 | Run 2 |
+| --- | --- | --- |
+| Pods killed or restarted | 0 | 0 |
+| Ingestion pod, peak memory (limit 1 GiB) | 635 MiB | 639 MiB |
+| Accepted (202) | 6,445, about 34/s | 5,545, about 29/s |
+| Refused (503) / failed in the proxy (502) | 11,301 / 12 | 12,225 / 2 |
+| Accepted messages that were stored | All | All |
+| Response time of a 202, p50 / p95 | 8.9 s / 26.4 s | 12.3 s / 24.8 s |
+| Response time of a 503, p50 / p95 | 37 ms / 231 ms | 70 ms / 173 ms |
+| Light load afterwards | 150 of 150 accepted and delivered, p95 245 ms | 151 of 151, p95 269 ms |
+
+- **The request limit works:** it made all but one of the 23,526 refusals. The pod peaked at 536 MiB before any load, so the old
+  512 MiB limit would be too small for 4 processes.
+- **Readiness fails during the overload:** `/readyz` answered the probe with 503 24 times. It skips the request limit but needs a database
+  connection. With one replica this can take the only pod out of service; whether it did was not checked.
+- **PostgreSQL is near its 1 GiB limit:** after the runs 691 MiB of process memory and 217 MiB of shared memory. It touched the limit once and nothing was killed.
+- The rate limiter could not reach Valkey 61 times and let those requests through, as designed (CR-15).
+- Delivery did not keep up: about 59,000 and 49,000 jobs were still waiting when the runs ended.
+
 ## Local checks, 18 December 2026
 
 What GitHub cannot run, on `main` at `44b336c` plus the fixes named here. Each ran once unless the row says otherwise.
@@ -173,9 +198,9 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
 | NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38); the trial was repeated with that policy on 19 Dec 2026 and passed, see "Signed-image trial". ADR-0036 is still proposed, and closing this is the author's decision |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
-| NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. The benchmark has still not been repeated |
+| NFR-REL-03 on the Kafka queue | **Not met reliably.** Run 7: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Repeated three times on `c888734`, with the changes of PRs 35 and 40: +65%, -0.1% and +3%, against a limit of 5% ([run 8](benchmarks-v2.md)). Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. Diagnosed in run 8: the main contributor is `lookup.due_tenants`, which reads a blocked tenant's whole backlog on every call and is called more often on Kafka. A cheaper version, tried only in a throwaway database, brought the rise from +16% to +3%. The product code is unchanged |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
-| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it), seen working with 20 parallel requests and tested in CI on the real application (PR 40), not under that load |
+| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB, and PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it). Repeated twice on 19 Dec 2026: no pod was killed or restarted, see "Overload test". Still open: readiness fails during the overload, and PostgreSQL has little memory left |
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |

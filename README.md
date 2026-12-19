@@ -45,9 +45,9 @@ with a [production deployment](docs/operator-guide.md#10-production-deployment) 
 
 V2 is not released. Open today, with the details behind each link:
 
-- **Tenant isolation on the Kafka queue:** missed its target in the one run measured. The code has changed since; the measurement was [not repeated](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits).
+- **Tenant isolation on the Kafka queue:** does not meet its target reliably. [Measured three times](docs/benchmarks-v2.md), a noisy tenant raised another's p95 delivery lag by 65%, 0% and 3%, against a limit of 5%. The main cause is known, not yet fixed.
 - **Reliability suite on Kafka:** written for both queues; [open](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) until it passes in CI.
-- **Load:** each load scenario ran once, on one laptop, and was not repeated after later changes. The ingestion and latency targets [were missed](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) there, and the overload that ran a pod out of memory was not run again.
+- **Load:** each load scenario ran once, on one laptop, and only the noisy-neighbour one on the Kafka queue and the overload were repeated after later changes. The ingestion and latency targets [were missed](docs/V2-IMPLEMENTATION-TRACKER.md#open-gates-and-known-limits) there. The overload that once ran a pod out of memory [no longer does](docs/V2-IMPLEMENTATION-TRACKER.md#overload-test-19-december-2026): about two thirds of the requests are refused instead.
 - **Image admission:** only a Kubernetes release deployment refuses unsigned images; Compose [has no such check](docs/adr/0036-signed-image-admission.md#limits).
 - **OpenBao:** the bundled service is development mode and loses its key on restart; a production set-up is [a proposal only](docs/adr/0038-openbao-in-the-split-stack.md).
 - **Restores:** a restore with the real, offline keys [has not been done](docs/release-checklist.md), nor one from a split-stack or cluster backup.

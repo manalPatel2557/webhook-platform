@@ -98,7 +98,51 @@ Not run then: `k8s-up.ps1`; see "Local checks" below.
 | Scanners | gitleaks, Semgrep, Trivy on the three images and the configuration, ZAP: pass |
 | Release | The three images signed, and their signatures verified with the signer restricted to `main` and `v*` tags (PR 38); the release overlay renders with their digests |
 
-Not run since PR 38: the `Dependabot locks` workflow, and the admission policy on a cluster.
+Not run since PR 38: the `Dependabot locks` workflow. The admission policy was tried on a cluster afterwards: see "Signed-image trial".
+
+## Restore test, 19 December 2026 (DR-11, DR-14)
+
+On the code of `main` at `c888734`, on this PC, with throwaway stacks, age keys and master keys: the backups of 18 December were gone.
+Each stack held one tenant with one endpoint, one message and its delivery. The backup came from the stack's own service or CronJob,
+with the writers stopped. "Identical" compares every row of the 37 tables, the sequences, and the schema with its grants and policies.
+
+| Check | Split stack | Cluster (k3d) |
+| --- | --- | --- |
+| Restore next to the live database | Pass in 5 s, identical | Pass in 3 s, identical |
+| `check-secrets` with the saved master key, `verify-audit` | Pass | Pass |
+| Wrong age key; wrong master key | Both refused; no half-made database left | The same |
+| Recovery on a new server (empty volumes, new CA) or a new cluster (new state, `TF_VAR_master_key` set) | Pass, identical | Pass, identical |
+| Afterwards: old session, old message, and a new message to the restored endpoint | Pass, answered 200 | Pass, answered 405: `example.com` takes no POST, so the request left but no receiver checked its signature |
+| Time | 71 s from empty volumes to the delivery | 367 s for `k8s-up.ps1`, then 66 s from the restore to the delivery |
+
+- Not covered: a database of real size (the dumps are about 200 kB), so the 1-hour RTO is not shown; off-site storage that is really
+  separate; the operator's own offline keys.
+- The operator guide had no restore steps for the cluster, so this test used a pod of its own. Section 9 now has them, with
+  `infra/k8s/restore.yaml`. Its commands for steps 2 to 7 then ran unchanged on another k3d cluster that was still running: all pass, and a change
+  made after the backup was undone. Not run from the guide: step 1 for a lost cluster (the table covers it with other commands) and
+  the release overlay.
+- Copy a dump into a pod with `kubectl cp` and compare its checksum. `kubectl exec -i ... cat` cut it short in 8 of 8 tries here; `age`
+  refused the damaged file.
+
+## Signed-image trial, 19 December 2026 (NFR-SEC-11, ADR-0036)
+
+On a throwaway k3d cluster: the `release-manifests` artifact of `main` at `c888734` (Release run 50450324250), policy-controller chart
+0.10.8 installed with Helm 4.3.3, and the policy that trusts only signatures made on `main` or a `v*` tag.
+
+| Case | Result |
+| --- | --- |
+| Backend, dashboard and backup images signed on `main` | Admitted |
+| Unsigned image: the backend's linux/amd64 part, as a pod, as a new Deployment and in a running Deployment | Refused each time: `no signatures found` |
+| The same unsigned image in a namespace without the policy | Admitted, so the refusal comes from the policy |
+| Image signed on `main`, with the policy narrowed to `v*` tags for this case | Refused: `none of the expected identities matched`, and it names `refs/heads/main`. Admitted again with the original policy |
+| `release.yaml` in the ADR's stages | Rolled out in 127 s; our pods run the signed digests; `/healthz`, `/readyz` and `/login` answer 200 |
+| Backup with the signed backup image | Written, after setting an age recipient and the `.offsite` marker |
+
+- The admission cases were server dry runs, which go through the same admission webhook; the rollout was real.
+- Not covered: an image really signed from another branch. None exists, because `release.yml` publishes only from `main` and `v*` tags;
+  narrowing the policy stands in for it. An image signed from a `v*` tag was not tried either.
+- KEDA reports `Target resource doesn't exist` at first, because its ScaledObjects are applied one stage before the Deployments. Both
+  became ready without help within 3 minutes.
 
 ## Local checks, 18 December 2026
 
@@ -127,7 +171,7 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | --- | --- |
 | NFR-SCAL-02 "reliability suite run on both queues" | Met in CI, 19 Dec 2026 (PR 40): `test_reliability.py` passes on both queues. It covers workers and the database killed under load, shutdown, network faults, and a tenant with failing endpoints |
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
-| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38): the release workflow on `main` signs and verifies with it; the cluster trial was not repeated with the new policy. ADR-0036 is still proposed, and closing this is the author's decision |
+| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38); the trial was repeated with that policy on 19 Dec 2026 and passed, see "Signed-image trial". ADR-0036 is still proposed, and closing this is the author's decision |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
 | NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. The benchmark has still not been repeated |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
@@ -135,6 +179,6 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
-| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working once; no restore from it tried. OpenBao: ADR-0038 proposed, no code |
-| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix; no restore from it tried. Pods may resolve public names: ADR-0037 proposed, no code |
+| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working, and a restore from it passed on 19 Dec 2026. OpenBao: ADR-0038 proposed, no code |
+| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix, and a restore from it passed on 19 Dec 2026 (steps in the operator guide, section 9). Pods may resolve public names: ADR-0037 proposed, no code |
 | Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does. Its pip-tools version was seen working on PRs 27 and 30; the rewrite with uv is merged (PR 38) but has not run yet: no Dependabot pip PR has come since. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |

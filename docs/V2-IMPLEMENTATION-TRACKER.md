@@ -144,6 +144,31 @@ On a throwaway k3d cluster: the `release-manifests` artifact of `main` at `c8887
 - KEDA reports `Target resource doesn't exist` at first, because its ScaledObjects are applied one stage before the Deployments. Both
   became ready without help within 3 minutes.
 
+## Overload test, 19 December 2026
+
+The load that ran the ingestion pod out of memory on 18 December, on the code of `fd22d79`: 100 messages/s to 10 endpoints (1,000
+deliveries/s) for 3 minutes, on a throwaway k3d cluster on this PC, on mains power. API rate limits raised, development mode on, and a
+local receiver. Each run was followed by 30 s at 5 messages/s.
+
+| Measure | Run 1 | Run 2 |
+| --- | --- | --- |
+| Pods killed or restarted | 0 | 0 |
+| Ingestion pod, peak memory (limit 1 GiB) | 635 MiB | 639 MiB |
+| Accepted (202) | 6,445, about 34/s | 5,545, about 29/s |
+| Refused (503) / failed in the proxy (502) | 11,301 / 12 | 12,225 / 2 |
+| Accepted messages that were stored | All | All |
+| Response time of a 202, p50 / p95 | 8.9 s / 26.4 s | 12.3 s / 24.8 s |
+| Response time of a 503, p50 / p95 | 37 ms / 231 ms | 70 ms / 173 ms |
+| Light load afterwards | 150 of 150 accepted and delivered, p95 245 ms | 151 of 151, p95 269 ms |
+
+- **The request limit works:** it made all but one of the 23,526 refusals. The pod peaked at 536 MiB before any load, so the old
+  512 MiB limit would be too small for 4 processes.
+- **Readiness fails during the overload:** `/readyz` answered the probe with 503 24 times. It skips the request limit but needs a database
+  connection. With one replica this can take the only pod out of service; whether it did was not checked.
+- **PostgreSQL is near its 1 GiB limit:** after the runs 691 MiB of process memory and 217 MiB of shared memory. It touched the limit once and nothing was killed.
+- The rate limiter could not reach Valkey 61 times and let those requests through, as designed (CR-15).
+- Delivery did not keep up: about 59,000 and 49,000 jobs were still waiting when the runs ended.
+
 ## Local checks, 18 December 2026
 
 What GitHub cannot run, on `main` at `44b336c` plus the fixes named here. Each ran once unless the row says otherwise.
@@ -175,7 +200,7 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
 | NFR-REL-03 on the Kafka queue | **Not met reliably.** Run 7: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Repeated three times on `c888734`, with the changes of PRs 35 and 40: +65%, -0.1% and +3%, against a limit of 5% ([run 8](benchmarks-v2.md)). Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. Diagnosed in run 8: the main contributor is `lookup.due_tenants`, which reads a blocked tenant's whole backlog on every call and is called more often on Kafka. A cheaper version, tried only in a throwaway database, brought the rise from +16% to +3%. The product code is unchanged |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
-| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it), seen working with 20 parallel requests and tested in CI on the real application (PR 40), not under that load |
+| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB, and PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it). Repeated twice on 19 Dec 2026: no pod was killed or restarted, see "Overload test". Still open: readiness fails during the overload, and PostgreSQL has little memory left |
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |

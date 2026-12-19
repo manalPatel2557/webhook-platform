@@ -1,6 +1,6 @@
 # ADR-0036: the cluster refuses unsigned release images
 
-Status: Proposed (18 December 2026). Requirement: NFR-SEC-11. Tried on a k3d cluster that day: a signed image is admitted, an unsigned one refused.
+Status: Proposed (18 December 2026). Requirement: NFR-SEC-11. Tried on a k3d cluster that day, and again on 19 December with the signer restricted to `main` and `v*` tags: a signed image is admitted, an unsigned one refused.
 
 ## Context and problem
 
@@ -64,7 +64,8 @@ Deploy in this order, from the `release-manifests` artifact, after `tofu apply`:
   our image names; it does not limit which images may run.
 - Only signatures made on `main` or a `v*` tag are accepted, as in `release.yml`. Without the ref, a branch that
   edits that workflow could sign an image the cluster admits. A `v*` tag can point at any commit, so whoever may
-  create one can still do that: restrict who may create `v*` tags. The k3d trial came before this restriction.
+  create one can still do that: restrict who may create `v*` tags. Tried on k3d by
+  narrowing the policy to tags, which refused an image signed on `main`; no image signed from another branch existed to try.
 - Whoever may edit the namespace's labels or the policy can switch the check off.
 - cosign's newer bundle format holds signatures the controller may not read (its documentation lists
   attestations only). cosign v3 uses it by default, so `release.yml` pins `cosign-release` to v2,

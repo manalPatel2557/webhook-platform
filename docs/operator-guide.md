@@ -463,8 +463,8 @@ With the release overlay, use the image references from its `release.yaml` in `i
 ### Release images (NFR-SEC-11)
 
 `infra/k8s/overlays/release` runs the signed GHCR images by digest, and the cluster refuses unsigned
-ones. Set-up and order of deployment: [ADR-0036](adr/0036-signed-image-admission.md) (proposed, not
-yet tried). The backup image is
+ones. Set-up and order of deployment: [ADR-0036](adr/0036-signed-image-admission.md) (proposed;
+tried on k3d on 19 December 2026). The backup image is
 published and signed too. For the marker pod above, use its reference from `release.yaml` and leave out
 `imagePullPolicy`.
 

@@ -98,7 +98,7 @@ Not run then: `k8s-up.ps1`; see "Local checks" below.
 | Scanners | gitleaks, Semgrep, Trivy on the three images and the configuration, ZAP: pass |
 | Release | The three images signed, and their signatures verified with the signer restricted to `main` and `v*` tags (PR 38); the release overlay renders with their digests |
 
-Not run since PR 38: the `Dependabot locks` workflow, and the admission policy on a cluster.
+Not run since PR 38: the `Dependabot locks` workflow. The admission policy was tried on a cluster afterwards: see "Signed-image trial".
 
 ## Restore test, 19 December 2026 (DR-11, DR-14)
 
@@ -123,6 +123,26 @@ with the writers stopped. "Identical" compares every row of the 37 tables, the s
   the release overlay.
 - Copy a dump into a pod with `kubectl cp` and compare its checksum. `kubectl exec -i ... cat` cut it short in 8 of 8 tries here; `age`
   refused the damaged file.
+
+## Signed-image trial, 19 December 2026 (NFR-SEC-11, ADR-0036)
+
+On a throwaway k3d cluster: the `release-manifests` artifact of `main` at `c888734` (Release run 50450324250), policy-controller chart
+0.10.8 installed with Helm 4.3.3, and the policy that trusts only signatures made on `main` or a `v*` tag.
+
+| Case | Result |
+| --- | --- |
+| Backend, dashboard and backup images signed on `main` | Admitted |
+| Unsigned image: the backend's linux/amd64 part, as a pod, as a new Deployment and in a running Deployment | Refused each time: `no signatures found` |
+| The same unsigned image in a namespace without the policy | Admitted, so the refusal comes from the policy |
+| Image signed on `main`, with the policy narrowed to `v*` tags for this case | Refused: `none of the expected identities matched`, and it names `refs/heads/main`. Admitted again with the original policy |
+| `release.yaml` in the ADR's stages | Rolled out in 127 s; our pods run the signed digests; `/healthz`, `/readyz` and `/login` answer 200 |
+| Backup with the signed backup image | Written, after setting an age recipient and the `.offsite` marker |
+
+- The admission cases were server dry runs, which go through the same admission webhook; the rollout was real.
+- Not covered: an image really signed from another branch. None exists, because `release.yml` publishes only from `main` and `v*` tags;
+  narrowing the policy stands in for it. An image signed from a `v*` tag was not tried either.
+- KEDA reports `Target resource doesn't exist` at first, because its ScaledObjects are applied one stage before the Deployments. Both
+  became ready without help within 3 minutes.
 
 ## Local checks, 18 December 2026
 
@@ -151,7 +171,7 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | --- | --- |
 | NFR-SCAL-02 "reliability suite run on both queues" | Met in CI, 19 Dec 2026 (PR 40): `test_reliability.py` passes on both queues. It covers workers and the database killed under load, shutdown, network faults, and a tenant with failing endpoints |
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
-| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38): the release workflow on `main` signs and verifies with it; the cluster trial was not repeated with the new policy. ADR-0036 is still proposed, and closing this is the author's decision |
+| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38); the trial was repeated with that policy on 19 Dec 2026 and passed, see "Signed-image trial". ADR-0036 is still proposed, and closing this is the author's decision |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
 | NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. The benchmark has still not been repeated |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |

@@ -1,8 +1,9 @@
 # V2 implementation tracker
 
-State of the V2 blocks on 18 December 2026. **Implementation is merged (PRs 23, 24 and 35). V2 is not released and
-not production-ready:** the open gates below remain. The final verification ran on the tree of PR 24; the code of PR 35 came after
-it and has only the GitHub evidence below.
+State of the V2 blocks on 19 December 2026, `main` at `df44ef8`. **Implementation is merged (PRs 23, 24, 35 and 38 to 41). V2 is
+not released and not production-ready:** the open gates below remain. The final verification ran on the tree of PR 24. The code of
+PR 35 came after it and has the GitHub evidence and the local checks below; the code of PRs 38 to 41 has the GitHub evidence, and
+PR 39 a browser check.
 
 ## Blocks
 
@@ -17,12 +18,13 @@ it and has only the GitHub evidence below.
 | V2-VERIFY-07 | Gap audit | Merged (PR 24) | `scripts/pq-smoke.sh`, all pass; 413 check in the split smoke |
 | V2-VERIFY-08 | Documents | Merged (PR 24) | Read against the code |
 | Deployment readiness | Signed images by digest, state encryption, backups, request limit, Kafka fair share (ADR-0036; ADR-0037 and 0038 are proposals only) | Merged (PR 35) | See "On GitHub" |
-| Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Code written 19 Dec 2026, not merged (draft PR 39) | CI passes on `5b94c06`: type check, 33 unit tests, audit, build, scanners. Checked in a browser on a fresh Compose stack, 19 Dec 2026: pass after four fixes. Not checked: a delivery that succeeds, real S3 or Kafka |
-| PR 3, block 1 | Reliability suite on the PostgreSQL and Kafka queues, CI job `integration-kafka` (NFR-SCAL-02) | Code written 19 Dec 2026, CI pending, not verified | None |
-| PR 3, block 2 | A tenant alone with due work leaves a tenth of a worker's send slots free (NFR-REL-03, ADR-0028) | Code written 19 Dec 2026, CI pending, not verified | None. The benchmark that missed the target was not repeated |
-| PR 3, block 3 | Overload test of `WEBHOOK_MAX_IN_FLIGHT_REQUESTS` on the real application (FR-OPS-06) | Code written 19 Dec 2026, CI pending, not verified | None |
-| PR 3, block 4 | Browser end-to-end tests of the dashboard, CI job `e2e` (CR-26) | Code written 19 Dec 2026, CI pending, not verified | None |
-| PR 3, block 5 | Production deployment guide, known limits in the README | Code written 19 Dec 2026, CI pending, not verified | None. Commands read against the code, not run |
+| Dashboard V2 screens (CR-25) | Dashboard controls for event types, endpoint kinds, inbound sources, usage, tenant settings, message replay | Merged (PR 39) | CI passes: type check, 33 unit tests, audit, build, scanners. Checked in a browser on a fresh Compose stack, 19 Dec 2026: pass after four fixes. A delivery that succeeds is covered since by the `e2e` job (PR 40). Not checked: real S3 or Kafka |
+| PR 3, block 1 | Reliability suite on the PostgreSQL and Kafka queues, CI job `integration-kafka` (NFR-SCAL-02) | Merged (PR 40) | `integration-kafka`: 8 passed, 4 tests on each queue |
+| PR 3, block 2 | A tenant alone with due work leaves a tenth of a worker's send slots free (NFR-REL-03, ADR-0028) | Merged (PR 40) | Its tests pass in CI, on both queues. The benchmark that missed the target was not repeated |
+| PR 3, block 3 | Overload test of `WEBHOOK_MAX_IN_FLIGHT_REQUESTS` on the real application (FR-OPS-06) | Merged (PR 40) | Its tests pass in CI |
+| PR 3, block 4 | Browser end-to-end tests of the dashboard, CI job `e2e` (CR-26) | Merged (PR 40) | `e2e`: 9 passed, one of them added by PR 41 |
+| PR 3, block 5 | Production deployment guide, known limits in the README | Merged (PR 40) | Commands read against the code, not run |
+| Login and invitation forms | Sent before the page's script loads, they no longer put the password or invitation code in the URL (FR-OPS-07) | Merged (PR 41) | A browser test in the `e2e` job |
 
 The evidence for V2-VERIFY-01 to 08 is from each block; the final verification below supersedes it.
 
@@ -82,6 +84,22 @@ Not run then: `k8s-up.ps1`; see "Local checks" below.
 
 `split-smoke` failed on PRs 27 and 30 because the probe used ingestion before it was listening (502). It now waits for it (PR 35).
 
+## On GitHub, 19 December 2026
+
+`main` at `df44ef8`, after PRs 38 to 41. All four workflows pass.
+
+| Check | Result |
+| --- | --- |
+| Backend suite | 710 passed, 11 skipped (they need `live-infra.sh` or a Kafka broker, which other jobs have); 92.65% coverage |
+| `integration-kafka` | 8 passed: the reliability suite on the PostgreSQL queue and on a real Kafka broker |
+| `e2e` | 9 passed: the dashboard in a real browser, on the Compose stack |
+| Dashboard | Types, 33 tests, audit and build pass |
+| `stacks`, `manifests` | `split-smoke.sh` on PostgreSQL, `live-infra.sh` (7 of 7) and `pq-smoke.sh` pass; the manifests build and the OpenTofu configuration is valid |
+| Scanners | gitleaks, Semgrep, Trivy on the three images and the configuration, ZAP: pass |
+| Release | The three images signed, and their signatures verified with the signer restricted to `main` and `v*` tags (PR 38); the release overlay renders with their digests |
+
+Not run since PR 38: the `Dependabot locks` workflow, and the admission policy on a cluster.
+
 ## Local checks, 18 December 2026
 
 What GitHub cannot run, on `main` at `44b336c` plus the fixes named here. Each ran once unless the row says otherwise.
@@ -107,16 +125,16 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 
 | Item | State |
 | --- | --- |
-| NFR-SCAL-02 "reliability suite run on both queues" | **Open.** Outage, recovery and delivery on Kafka are tested; the whole reliability suite runs on PostgreSQL only |
+| NFR-SCAL-02 "reliability suite run on both queues" | Met in CI, 19 Dec 2026 (PR 40): `test_reliability.py` passes on both queues. It covers workers and the database killed under load, shutdown, network faults, and a tenant with failing endpoints |
 | NFR-SCAL-04 "scaling test under k6 load" | Met, see above |
-| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check: Code written 18 Dec 2026, not verified. ADR-0036 is still proposed, and closing this is the author's decision |
+| NFR-SEC-11 "deployment refuses unsigned images", images pinned by digest | **Open.** The release workflow verifies signatures; Compose builds locally. In a cluster, verified on k3d on 18 Dec 2026: the release overlay runs our images by digest and an unsigned one is refused. Signer restricted to `main` and `v*` tags after that check (PR 38): the release workflow on `main` signs and verifies with it; the cluster trial was not repeated with the new policy. ADR-0036 is still proposed, and closing this is the author's decision |
 | NFR-PERF-07 | Met: all configurations measured. Where V2 is worse is in the report |
-| NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag) |
+| NFR-REL-03 on the Kafka queue | **Missed** in one run: a noisy tenant raised another's p95 lag from 242 ms to 1.7 s. Met on the PostgreSQL queue and the split stack. Two causes proposed from the code and the figures on 18 Dec 2026, neither confirmed by a run. The first (the consumer bypassed the fair share) is changed in PR 35 and its tests pass, but the measurement was not repeated; nothing changed for the second (API time counted in the lag). PR 40 also keeps a tenth of the send slots from a tenant alone; it is not shown to be a cause of the miss. The benchmark has still not been repeated |
 | NFR-PERF-01, NFR-PERF-02 (targets) | Missed on this laptop, by V1 too |
-| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it), seen working with 20 parallel requests, not under that load |
+| Overload | One ingestion pod with one process ran out of memory (512 MiB) at 1,000 deliveries/s offered. It now has 4 processes and 1 GiB; that load was not repeated. PR 35 adds a limit per process (`WEBHOOK_MAX_IN_FLIGHT_REQUESTS`, 503 above it), seen working with 20 parallel requests and tested in CI on the real application (PR 40), not under that load |
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
 | Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working once; no restore from it tried. OpenBao: ADR-0038 proposed, no code |
 | Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix; no restore from it tried. Pods may resolve public names: ADR-0037 proposed, no code |
-| Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does. Its pip-tools version was seen working on PRs 27 and 30; the rewrite with uv: Code written 18 Dec 2026, not verified. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |
+| Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does. Its pip-tools version was seen working on PRs 27 and 30; the rewrite with uv is merged (PR 38) but has not run yet: no Dependabot pip PR has come since. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |

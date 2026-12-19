@@ -443,7 +443,9 @@ proposed, not built, in [ADR-0038](adr/0038-openbao-in-the-split-stack.md).
 3. Write down the date and how long it took (target: 1 hour). This real-keys restore has not been done yet
    ([release checklist](release-checklist.md)).
 
-On Kubernetes follow "Backups in the cluster" in section 9. No restore from a cluster or split-stack backup has been tried.
+On Kubernetes follow "Backups in the cluster" in section 9. Restores from a cluster and
+a split-stack backup passed once, with little data: see "Restore test" in the
+[tracker](V2-IMPLEMENTATION-TRACKER.md). There are no written steps for a restore in the cluster yet.
 
 ### What to watch
 

@@ -100,6 +100,28 @@ Not run then: `k8s-up.ps1`; see "Local checks" below.
 
 Not run since PR 38: the `Dependabot locks` workflow, and the admission policy on a cluster.
 
+## Restore test, 19 December 2026 (DR-11, DR-14)
+
+On the code of `main` at `c888734`, on this PC, with throwaway stacks, age keys and master keys: the backups of 18 December were gone.
+Each stack held one tenant with one endpoint, one message and its delivery. The backup came from the stack's own service or CronJob,
+with the writers stopped. "Identical" compares every row of the 37 tables, the sequences, and the schema with its grants and policies.
+
+| Check | Split stack | Cluster (k3d) |
+| --- | --- | --- |
+| Restore next to the live database | Pass in 5 s, identical | Pass in 3 s, identical |
+| `check-secrets` with the saved master key, `verify-audit` | Pass | Pass |
+| Wrong age key; wrong master key | Both refused; no half-made database left | The same |
+| Recovery on a new server (empty volumes, new CA) or a new cluster (new state, `TF_VAR_master_key` set) | Pass, identical | Pass, identical |
+| Afterwards: old session, old message, and a new message to the restored endpoint | Pass, answered 200 | Pass, answered 405: `example.com` takes no POST, so the request left but no receiver checked its signature |
+| Time | 71 s from empty volumes to the delivery | 367 s for `k8s-up.ps1`, then 66 s from the restore to the delivery |
+
+- Not covered: a database of real size (the dumps are about 200 kB), so the 1-hour RTO is not shown; off-site storage that is really
+  separate; the operator's own offline keys.
+- The operator guide has no restore steps for the cluster. The test used a pod of its own. `k8s-up` migrates the new database, so the
+  autoscalers and applications had to be stopped and `webhooks` dropped first; the guide's check for an empty database would refuse that.
+- Copy a dump into a pod with `kubectl cp` and compare its checksum. `kubectl exec -i ... cat` cut it short in 8 of 8 tries here; `age`
+  refused the damaged file.
+
 ## Local checks, 18 December 2026
 
 What GitHub cannot run, on `main` at `44b336c` plus the fixes named here. Each ran once unless the row says otherwise.
@@ -135,6 +157,6 @@ Docker Desktop restarted its engine twice during the cluster backup check, the s
 | CR-23, CR-24 (migrations 0020, 0021) | Accepted by the author, 18 December 2026 |
 | One unexplained test failure, 1 of 36 once on 18 December 2026 | Probably the claim race above. Not seen again in the final runs |
 | Body above the limit | Always refused, but a client still sending may see a closed connection instead of the JSON 413 (2 of 70 tries): the proxy answers and closes early |
-| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working once; no restore from it tried. OpenBao: ADR-0038 proposed, no code |
-| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix; no restore from it tried. Pods may resolve public names: ADR-0037 proposed, no code |
+| Split stack | No email, tracing or OpenBao; Kafka destinations are refused. It has a backup service (profile `backup`), seen working, and a restore from it passed on 19 Dec 2026. OpenBao: ADR-0038 proposed, no code |
+| Cluster | No email, tracing, Prometheus, Kafka or S3. The state file holds every secret. The state is encrypted (a new one; migrating an old one was not tried). The backup CronJob works after a fix, and a restore from it passed on 19 Dec 2026; the guide has no steps for it. Pods may resolve public names: ADR-0037 proposed, no code |
 | Dependabot | Does not refresh `requirements*.lock`; the `Dependabot locks` workflow does. Its pip-tools version was seen working on PRs 27 and 30; the rewrite with uv is merged (PR 38) but has not run yet: no Dependabot pip PR has come since. CI on its commit waits for "Approve workflows to run" or a branch update. Dependabot does not update the cosign version pinned in `release.yml` |

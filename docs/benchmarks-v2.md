@@ -53,7 +53,8 @@ little, so compare these figures only with each other. Each figure is a fresh st
   queue. The outbox adds load to the same database. No single stage explains the rise: the API's transaction, the pick-up
   and the start of the attempt all get slower.
 - The cheaper version skips tenants without a usable endpoint and keeps its query plan. It was changed only in the throwaway database, and
-  the two changes were not tested apart. **The product code still has the original.**
+  the two changes were not tested apart. Run 8 used the original; migration 0022 (CR-27) has the cheaper version, and the
+  benchmark has not been repeated on it.
 - **Spikes are not fully explained.** In every Kafka run with A at full load the laptop's clock speed fell at some point; in the worst run B's
   p95 reached 587 ms in that stretch. The PostgreSQL and half-load runs had no such drop. That is a match in time, not proof.
 - Two or three runs per setup, on one laptop: the ranges of the normal and the cheaper version do not overlap, but it is a small sample.

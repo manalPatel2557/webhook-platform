@@ -443,6 +443,57 @@ async def test_due_tenants_looks_past_a_paused_endpoint(
     assert due_at == expected
 
 
+async def test_due_tenants_does_not_read_the_backlog_of_a_blocked_tenant(
+    owner: asyncpg.Connection, seed: Seed
+) -> None:
+    """NFR-REL-03, CR-27: with every endpoint blocked, the backlog costs nothing to skip."""
+
+    async def jobs_read() -> int:
+        return int(
+            await owner.fetchval(
+                "SELECT seq_tup_read + coalesce(idx_tup_fetch, 0) FROM pg_stat_xact_user_tables"
+                " WHERE relname = 'delivery_jobs'"
+            )
+        )
+
+    async def call() -> tuple[set[str], int]:
+        before = await jobs_read()
+        rows = await owner.fetch("SELECT * FROM lookup.due_tenants(10000)")
+        return {r["tenant_id"] for r in rows}, await jobs_read() - before
+
+    transaction = owner.transaction()
+    await transaction.start()
+    try:
+        # the jobs below are not in the planner's statistics yet
+        await owner.execute("SET LOCAL enable_seqscan = off")
+        await owner.execute(
+            "UPDATE endpoints SET breaker_state = 'open',"
+            " breaker_open_until = now() + interval '2 minutes' WHERE tenant_id = $1",
+            seed.tenant,
+        )
+        _, without_backlog = await call()
+        await owner.execute(
+            "INSERT INTO delivery_jobs (tenant_id, id, message_id, endpoint_id, status)"
+            " SELECT $1, job, $2, $3, 'pending' FROM unnest($4::text[]) AS job",
+            seed.tenant,
+            seed.message,
+            seed.endpoint,
+            [new_id("job") for _ in range(2000)],
+        )
+        tenants, with_backlog = await call()
+        assert seed.tenant not in tenants
+        assert with_backlog - without_backlog < 100
+        await owner.execute(
+            "UPDATE endpoints SET breaker_state = 'closed', breaker_open_until = NULL"
+            " WHERE tenant_id = $1",
+            seed.tenant,
+        )
+        tenants, _ = await call()
+        assert seed.tenant in tenants  # the same jobs are found once the breaker closes
+    finally:
+        await transaction.rollback()
+
+
 # ------------------------------------------------------------------ queue depth (NFR-SCAL-04)
 
 

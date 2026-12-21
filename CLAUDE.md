@@ -2,7 +2,7 @@
 
 This is **webhook-platform**: a self-hostable, multi-tenant webhook delivery platform (FastAPI, PostgreSQL, custom asyncio workers, Next.js dashboard). The planning, requirements (**RB-1.6**) and design (**DS-1.5**) record, with every accepted change request (CR-01 to CR-24), is `docs/sdlc/SDLC-record.md`. The design is the source of truth; requirements change only through a change request (SDLC B.16).
 
-**Scope now:** V1 is tagged `v1.1.0`; every V2 sprint (S0 to S10) is built. What remains is the consolidated V2 verification in `docs/V2-IMPLEMENTATION-TRACKER.md`. Don't add features.
+**Scope now:** V1 is tagged `v1.1.0`; every V2 sprint (S0 to S10) is built. V2 verification continues in `docs/V2-IMPLEMENTATION-TRACKER.md`. CR-28 (22 December 2026) opens the production readiness programme: work only on the blocks scheduled in `docs/SPRINT-PLAN.md`; anything else needs a change request.
 
 ## Starting a session (read selectively, never whole large files)
 

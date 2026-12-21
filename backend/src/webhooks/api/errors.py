@@ -44,7 +44,9 @@ STATUS = {
     "rate_limited": 429,  # with Retry-After (FR-OPS-05)
     "plan_limit": 429,  # tenant plan limit reached (FR-BIL-02)
     "internal_error": 500,
+    "unsealable": 500,  # a stored sealed value is damaged (P1-02)
     "unavailable": 503,
+    "key_unavailable": 503,  # master key not loaded (FR-SEC-06)
 }
 _HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
 _LOCATIONS = ("body", "query", "path", "header")

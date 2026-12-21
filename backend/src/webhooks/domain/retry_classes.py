@@ -30,6 +30,7 @@ class ErrorClass(StrEnum):
     HTTP = "http"  # a non-2xx, non-3xx status code
     SSRF_BLOCKED = "ssrf_blocked"
     KEY_UNAVAILABLE = "key_unavailable"  # wrapping master key is not loaded
+    UNSEALABLE = "unsealable"  # a stored sealed value is damaged or undecodable (P1-02)
 
 
 class RetryClassConfigError(WebhookError):

@@ -17,6 +17,7 @@ from webhooks.core.clock import Clock
 from webhooks.core.errors import (
     HttpsRequiredError,
     KeyProviderUnavailableError,
+    SecretCorruptError,
     SecretUnsealError,
     TransientDatabaseError,
     UrlNotAllowedError,
@@ -163,19 +164,34 @@ class DeliveryService:
             log.warning("Key provider unavailable; deferring", extra={"job_id": lease.job_id})
             await self.defer(lease)
             return False
-        except SecretUnsealError:
-            log.warning("Master key not loaded; recording failure", extra={"job_id": lease.job_id})
+        except (SecretUnsealError, SecretCorruptError, ValueError) as exc:
+            # Opening failed before any send: record an attempt so the retry table decides
+            # (key_unavailable retries; a damaged value or bad JSON dead-letters, P1-02).
+            # ValueError covers json.loads (JSONDecodeError, UnicodeDecodeError).
+            error = (
+                ErrorClass.KEY_UNAVAILABLE
+                if isinstance(exc, SecretUnsealError)
+                else ErrorClass.UNSEALABLE
+            )
+            log.warning(
+                "Sealed value cannot be opened; recording failure",
+                # the type only, never str(exc): no sealed or decrypted bytes in logs
+                extra={
+                    "job_id": lease.job_id,
+                    "error_class": error.value,
+                    "cause": type(exc).__name__,
+                },
+            )
             started = await self.start(lease)
             if started is None:
                 return False
-            outcome = Outcome(None, ErrorClass.KEY_UNAVAILABLE)
             if self._metrics is not None:
                 self._metrics.attempt(
-                    ErrorClass.KEY_UNAVAILABLE.value,
+                    error.value,
                     None,
                     started.started_at.timestamp() - id_time(lease.message_id),
                 )
-            return await self.record(lease, started, outcome)
+            return await self.record(lease, started, Outcome(None, error))
         started = await self.start(lease)
         if started is None:
             return False

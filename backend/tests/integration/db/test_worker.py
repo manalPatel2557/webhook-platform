@@ -213,6 +213,59 @@ async def test_unloaded_master_key_retries_and_dead_letters_without_sending(
     assert all(a["error_class"] == "key_unavailable" for a in attempts)
 
 
+@pytest.mark.parametrize("damage", ["flipped_secret_byte", "headers_not_json"])
+async def test_unopenable_sealed_value_records_one_attempt_and_dead_letters(
+    uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop, damage: str
+) -> None:
+    """P1-02 (CR-28 B2): a damaged sealed value is a classified failure, not a crash that
+    leaves the job in_flight to be reclaimed forever. One attempt, dead at once, nothing sent."""
+    from webhooks.domain.secrets import context, headers_context
+
+    from .conftest import CIPHER, FakeTransport, _endpoint, _worker
+
+    endpoint = await _endpoint(owner, shop, 1)
+    sealed = await CIPHER.seal(SECRET, context(shop.tenant, endpoint, 1))
+    ciphertext = sealed.ciphertext
+    if damage == "flipped_secret_byte":
+        ciphertext = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
+    else:
+        headers = await CIPHER.seal(b"not json", headers_context(shop.tenant, endpoint))
+        await owner.execute(
+            "UPDATE endpoints SET headers_ciphertext = $2, headers_nonce = $3,"
+            " headers_wrapped_key = $4, headers_key_id = $5 WHERE id = $1",
+            endpoint,
+            headers.ciphertext,
+            headers.nonce,
+            headers.wrapped_data_key,
+            headers.data_key_id,
+        )
+    await owner.execute(
+        "INSERT INTO endpoint_secrets (tenant_id, endpoint_id, version, scheme, ciphertext,"
+        " nonce, wrapped_data_key, data_key_id, valid_from)"
+        " VALUES ($1, $2, 1, 'v1', $3, $4, $5, $6, now() - interval '1 min')",
+        shop.tenant,
+        endpoint,
+        ciphertext,
+        sealed.nonce,
+        sealed.wrapped_data_key,
+        sealed.data_key_id,
+    )
+    transport = FakeTransport()
+    w = _worker(uow, transport=transport)
+    [lease] = await w.claim(shop.tenant)
+    assert await w.deliver(lease) is True
+    assert transport.sent == []
+    assert await _status(owner, lease.job_id) == "dead"
+    assert (
+        await owner.fetchval("SELECT lease_owner FROM delivery_jobs WHERE id = $1", lease.job_id)
+        is None
+    )
+    [attempt] = await _attempts(owner, lease.job_id)
+    assert attempt["error_class"] == "unsealable"
+    assert attempt["finished_at"] is not None
+    assert await w.claim(shop.tenant) == []  # never reclaimed
+
+
 async def test_rotated_v1_and_v2a_delivered_signatures(
     uow: SqlUnitOfWork, owner: asyncpg.Connection, shop: Shop
 ) -> None:

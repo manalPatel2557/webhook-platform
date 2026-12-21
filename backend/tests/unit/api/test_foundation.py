@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
-from webhooks.api.errors import field_name
+from webhooks.api.errors import STATUS, field_name
 from webhooks.api.main import app as real_app
 from webhooks.api.main import create_app
 from webhooks.core.errors import WebhookError
@@ -160,3 +160,18 @@ def test_field_names(loc: tuple[int | str, ...], name: str) -> None:
 def test_committed_openapi_matches_the_app() -> None:
     committed = json.loads((Path(__file__).parents[3] / "openapi.json").read_text())
     assert committed == real_app.openapi(), "run `make openapi` and commit openapi.json"
+
+
+def test_every_core_error_code_has_a_status() -> None:
+    """C.8.3: an error code missing from STATUS would crash the error handler itself, so the
+    client would get a bare 500 without the error shape (found in P1-02 review)."""
+    import inspect
+
+    from webhooks.core import errors
+
+    codes = {
+        cls.code
+        for _, cls in inspect.getmembers(errors, inspect.isclass)
+        if issubclass(cls, WebhookError) and cls is not WebhookError
+    }
+    assert codes - STATUS.keys() == set()

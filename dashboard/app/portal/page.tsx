@@ -52,7 +52,7 @@ export default function Portal() {
         </>
       ) : (
         <>
-          <form className="inline" onSubmit={create}>
+          <form className="inline-form" onSubmit={create}>
             <input name="url" type="url" placeholder="https://example.com/webhooks" required size={40} />
             <button>Add endpoint</button>
           </form>

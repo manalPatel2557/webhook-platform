@@ -89,7 +89,7 @@ export default function EndpointView({ app, endpoint, call, stream, writer = tru
           {writer && (ep.data.enabled
             ? <button className="danger" onClick={() => run(() => call(`${base}/disable`, "POST"))}>Disable</button>
             : <button onClick={() => run(() => call(`${base}/enable`, "POST"))}>Enable</button>)}
-          {writer && <form className="inline" onSubmit={limits} key={`${ep.data.max_in_flight}-${ep.data.rate_limit}`}>
+          {writer && <form className="inline-form" onSubmit={limits} key={`${ep.data.max_in_flight}-${ep.data.rate_limit}`}>
             <label>Concurrent requests <input name="max_in_flight" type="number" min={1} max={100}
               defaultValue={ep.data.max_in_flight} required /></label>
             <label>Deliveries per second <input name="rate_limit" type="number" min={1} max={1000}
@@ -121,7 +121,7 @@ export default function EndpointView({ app, endpoint, call, stream, writer = tru
 
       {writer && <>
       <h2>Replay failed messages</h2>
-      <form className="inline" onSubmit={replay}>
+      <form className="inline-form" onSubmit={replay}>
         <label>Since <input name="since" type="datetime-local" required /></label>
         <button>Replay dead and cancelled</button>
         {task && <span className="muted" role="status">Task <code>{task.id}</code>: {task.status}, {task.replayed} replayed</span>}

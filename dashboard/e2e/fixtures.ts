@@ -121,7 +121,7 @@ async function submit(page: Page, watch: Watch, account: Account, button: string
   await page.getByLabel("Email").fill(account.email);
   await page.getByLabel("Password").fill(account.password);
   await page.getByRole("button", { name: button, exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Applications" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Applications", exact: true })).toBeVisible();
   await ready(page, account.email);
   await watch.signedIn(page);
 }

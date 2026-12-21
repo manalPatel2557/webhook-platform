@@ -2,6 +2,7 @@
 // Event types and their optional JSON schema (FR-APP-02, FR-APP-03).
 import { FormEvent, useState } from "react";
 import Nav from "../nav";
+import Empty from "../empty";
 import { api } from "@/lib/api";
 import { eventTypePatch, newEventType, showJson, type Json } from "@/lib/forms";
 import { canWrite } from "@/lib/role";
@@ -39,7 +40,7 @@ export default function EventTypes() {
     <>
       <Nav />
       <main>
-        <h1>Event types</h1>
+        <div className="pagehead"><h1>Event types</h1></div>
         {error && <p className="error" role="alert">{error}</p>}
         {writer && !editing && (
           <form className="card stack" onSubmit={create}>
@@ -60,6 +61,9 @@ export default function EventTypes() {
             <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
           </form>
         )}
+        {data && data.data.length === 0 ? (
+          <Empty icon="types" title="No Event Types" hint="Create an event type to describe the messages you send." />
+        ) : (
         <table>
           <thead><tr><th>Name</th><th>Description</th><th>Schema</th><th>State</th>{writer && <th>Actions</th>}</tr></thead>
           <tbody>
@@ -81,6 +85,7 @@ export default function EventTypes() {
             ))}
           </tbody>
         </table>
+        )}
       </main>
     </>
   );

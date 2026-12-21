@@ -72,7 +72,7 @@ services:
       - openbao_token
     read_only: true
     cap_drop: [ALL]
-    tmpfs: [/tmp/metrics]
+    tmpfs: ["/tmp/metrics:uid=65532,gid=65532"]  # the image's nonroot user writes the metric files
     restart: unless-stopped
     depends_on:
       migrate:

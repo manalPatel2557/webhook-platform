@@ -1,0 +1,28 @@
+# Manual testing overlay: a fake customer server you can watch, reachable by the worker.
+#   docker compose -f docker-compose.yml -f docker-compose.manual.yml up -d receiver receiver-tunnel
+#   python scripts/manual-seed.py
+# The worker refuses private addresses (FR-END-02), so a receiver on the Docker network cannot be
+# an endpoint. receiver-tunnel gives it a public https://*.trycloudflare.com address instead, so
+# deliveries go out through the SSRF checks exactly as they would to a real customer.
+# Short local sessions only: anyone who learns the random URL can post to the receiver.
+services:
+  receiver:  # tools/chaos-receiver: /ok, /status/<code>, /slow/<s>, /flaky/<pct>, ...; GET /log
+    image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    command: ["python", "/chaos/receiver.py", "9000"]
+    environment:
+      CHAOS_SECRET: ${RECEIVER_SECRET:-}  # an endpoint's whsec_ secret: /log then checks signatures
+    ports:
+      - "127.0.0.1:9000:9000"   # GET http://127.0.0.1:9000/log in a browser
+    volumes:
+      - ./tools/chaos-receiver:/chaos:ro
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+  receiver-tunnel:  # quick tunnel (no account); prints a new random URL on each start
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: ["tunnel", "--no-autoupdate", "--url", "http://receiver:9000"]
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+    depends_on: [receiver]

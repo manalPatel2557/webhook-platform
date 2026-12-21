@@ -2,6 +2,8 @@
 const nextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  // Tailwind v4 compiles app/globals.css at build time (CR-29); the output is a static CSS file.
+  turbopack: { rules: { "*.css": { loaders: ["@tailwindcss/turbopack"] } } },
   async headers() {
     return [
       {

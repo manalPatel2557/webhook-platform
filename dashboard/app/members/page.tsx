@@ -1,6 +1,7 @@
 "use client";
 import { FormEvent, useState } from "react";
 import Nav from "../nav";
+import Empty from "../empty";
 import { api, session } from "@/lib/api";
 import { act, useLoad } from "@/lib/useLoad";
 
@@ -31,7 +32,7 @@ export default function Members() {
     <>
       <Nav />
       <main>
-        <h1>Members</h1>
+        <div className="pagehead"><h1>Members</h1></div>
         {members.error && <p className="error" role="alert">{members.error}</p>}
         <table>
           <thead><tr><th>Email</th><th>Role</th><th /></tr></thead>
@@ -52,12 +53,15 @@ export default function Members() {
         </table>
 
         <h2>Invite</h2>
-        <form className="inline" onSubmit={invite}>
+        <form className="inline-form" onSubmit={invite}>
           <input name="email" type="email" placeholder="Email" required />
           <select name="role" defaultValue="developer">{ROLES.map((r) => <option key={r}>{r}</option>)}</select>
           <button>Invite</button>
         </form>
         {token && <p className="secret mono">Send this invitation code to the person (valid 7 days, shown once): {token}</p>}
+        {invitations.data && invitations.data.data.length === 0 ? (
+          <Empty icon="members" title="No Open Invitations" hint="Invite someone by email to give them access to this tenant." />
+        ) : (
         <table>
           <thead><tr><th>Open invitation</th><th>Role</th><th>Expires</th><th /></tr></thead>
           <tbody>
@@ -69,9 +73,10 @@ export default function Members() {
             ))}
           </tbody>
         </table>
+        )}
 
         <h2>Join another tenant</h2>
-        <form className="inline" method="post" onSubmit={accept}>
+        <form className="inline-form" method="post" onSubmit={accept}>
           <input name="token" placeholder="Invitation code (whi_...)" required size={50} />
           <button>Accept invitation</button>
         </form>

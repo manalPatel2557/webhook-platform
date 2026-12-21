@@ -1,6 +1,7 @@
 "use client";
 import { FormEvent, useState } from "react";
 import Nav from "../nav";
+import Empty from "../empty";
 import { api } from "@/lib/api";
 import { act, useLoad } from "@/lib/useLoad";
 
@@ -21,7 +22,7 @@ export default function Keys() {
     <>
       <Nav />
       <main>
-        <h1>API keys</h1>
+        <div className="pagehead"><h1>API keys</h1></div>
         <form className="card" onSubmit={create}>
           <input name="name" placeholder="Name" required maxLength={100} />
           <p>{SCOPES.map((s) => <label key={s} style={{ marginRight: 12 }}><input type="checkbox" name="scopes" value={s} /> {s}</label>)}</p>
@@ -29,6 +30,9 @@ export default function Keys() {
           {shown && <p className="secret mono">Copy it now; it is not shown again: {shown}</p>}
         </form>
         {error && <p className="error" role="alert">{error}</p>}
+        {data && data.data.length === 0 ? (
+          <Empty icon="keys" title="No API Keys" hint="Create a key to call the API from your own code." />
+        ) : (
         <table>
           <thead><tr><th>Name</th><th>Scopes</th><th>Last used</th><th /></tr></thead>
           <tbody>
@@ -42,6 +46,7 @@ export default function Keys() {
             ))}
           </tbody>
         </table>
+        )}
       </main>
     </>
   );

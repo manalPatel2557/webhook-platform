@@ -1,6 +1,7 @@
 "use client";
 import { FormEvent } from "react";
 import Nav from "./nav";
+import Empty from "./empty";
 import { api } from "@/lib/api";
 import { act, useLoad } from "@/lib/useLoad";
 
@@ -19,13 +20,18 @@ export default function Apps() {
     <>
       <Nav />
       <main>
-        <h1>Applications</h1>
-        <form className="inline" onSubmit={create}>
-          <input name="name" placeholder="Name" required maxLength={100} />
-          <input name="external_id" placeholder="External ID (optional)" />
-          <button>Create application</button>
-        </form>
+        <div className="pagehead">
+          <h1>Applications</h1>
+          <form className="inline-form" onSubmit={create}>
+            <input name="name" placeholder="Name" required maxLength={100} />
+            <input name="external_id" placeholder="External ID (optional)" />
+            <button>Create application</button>
+          </form>
+        </div>
         {error && <p className="error" role="alert">{error}</p>}
+        {data && data.data.length === 0 ? (
+          <Empty icon="apps" title="No Applications" hint="Add an application to get started." />
+        ) : (
         <table>
           <thead><tr><th>Name</th><th>ID</th><th>External ID</th><th>Created</th></tr></thead>
           <tbody>
@@ -39,6 +45,7 @@ export default function Apps() {
             ))}
           </tbody>
         </table>
+        )}
       </main>
     </>
   );

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import Nav from "../nav";
+import Empty from "../empty";
 import { api } from "@/lib/api";
 import { useLoad } from "@/lib/useLoad";
 
@@ -14,9 +15,12 @@ export default function Audit() {
     <>
       <Nav />
       <main>
-        <h1>Audit log</h1>
+        <div className="pagehead"><h1>Audit log</h1></div>
         <p className="muted">Every event links to the one before it by its hash (one chain per tenant).</p>
         {error && <p className="error" role="alert">{error}</p>}
+        {data && data.data.length === 0 ? (
+          <Empty icon="audit" title="No Audit Events" hint="Changes made in this tenant will be listed here." />
+        ) : (
         <table>
           <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Hash</th></tr></thead>
           <tbody>
@@ -31,6 +35,7 @@ export default function Audit() {
             ))}
           </tbody>
         </table>
+        )}
         {data?.next_before && <p><button className="secondary" onClick={() => setBefore(data.next_before)}>Older</button></p>}
       </main>
     </>

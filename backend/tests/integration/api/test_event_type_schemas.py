@@ -53,7 +53,11 @@ def test_messages_must_match_the_event_type_schema(
 
 
 def test_an_invalid_or_remote_schema_is_refused(client: TestClient, owner: Headers) -> None:
-    for schema in ({"type": "nope"}, {"$ref": "https://example.com/s.json"}):
+    for schema in (
+        {"type": "nope"},
+        {"$ref": "https://example.com/s.json"},
+        {"type": "string", "pattern": "(?=a)a"},  # lookaround: no linear-time engine (P1-03)
+    ):
         response = client.post(
             "/v1/event-types", json={"name": "a.b", "schema": schema}, headers=owner
         )

@@ -72,6 +72,7 @@ The projects are built first and studied afterwards. For each topic: learn it, a
 | 62 | Autoscaling under row-level security: a SECURITY DEFINER count for a role that reads nothing else; bounded counting; why the egress proxy must scale with the workers; default-deny network policies; secrets in OpenTofu state | `migrations/versions/0021_*.py`, `infra/k8s/base/`, `infra/terraform/` | ☐ | ☐ | |
 | 63 | Outages of Kafka, S3 and Valkey: why an idempotent producer that never gives up hangs a relay; at-least-once pointers with a fenced claim; failing open or closed; Toxiproxy | `integrations/kafka_client.py`, `services/outbox.py`, `tests/integration/db/test_live_infra.py` | ☐ | ☐ | |
 | 64 | Cost of finding nothing: why `LIMIT 1` still reads a whole backlog when no row passes the filter; `CASE WHEN EXISTS` as an early exit; plan caching in PL/pgSQL against a SQL function; counting rows read with `pg_stat_xact_user_tables` in a test | `migrations/versions/0022_*.py`, `tests/integration/db/test_rls_and_lookups.py` | ☐ | ☐ | |
+| 66 | ReDoS: why a backtracking regex engine is exponential on `^(a+)+$`; linear-time engines (Rust `regex`, RE2) and what they give up (lookaround, backreferences); refusing on save what the engine cannot compile, and handling schemas stored before the rule; why a thread with a timeout does not stop CPU-bound Python | `services/json_schema.py`, `tests/unit/services/test_json_schema.py` | ☐ | ☐ | |
 
 More topics are added as milestones M2–M7 add files (SQL, PostgreSQL locking and RLS, asyncio, FastAPI, HTTPX, cryptography, SSRF).
 
@@ -223,6 +224,7 @@ have been resolved and recorded across `docs/sdlc/SDLC-record.md` §C.13 and `do
 - `pooled_engine` (`db/session.py`) has no overflow. Why can 10 kept connections serve more requests than 5 kept and 10 temporary ones, above all with TLS?
 - The Kafka broker was down and every message still arrived. Which metric or alert would have shown it?
 - Dependabot edits `pyproject.toml`, not the lock files: how should the locks be refreshed?
+- Event data is now checked by jsonschema-rs, schemas still by Python `jsonschema` (`check_schema`). Could one library do both, and would the 422 texts change?
 
 ## Weak spots
 

@@ -104,6 +104,13 @@ class SecretUnsealError(WebhookError):
     code = "key_unavailable"
 
 
+class SecretCorruptError(WebhookError):
+    """A sealed value fails its integrity check: the stored bytes or their context changed.
+    Opening it again cannot succeed, so the delivery dead-letters (P1-02)."""
+
+    code = "unsealable"
+
+
 class TransientDatabaseError(WebhookError):
     """A deadlock, lock timeout or lost connection: the transaction rolled back, so retrying
     it is safe when every write is fenced (C.5.6). The API answers 503."""

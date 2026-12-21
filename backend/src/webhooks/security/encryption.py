@@ -7,9 +7,11 @@ decrypt. The key provider wraps the data key; only the wrapped form is stored.
 
 import os
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 
-from webhooks.core.errors import SecretUnsealError
+from webhooks.core.errors import SecretCorruptError, SecretUnsealError
 from webhooks.domain.ports import KeyProvider
 from webhooks.domain.secrets import SealedSecret
 
@@ -30,10 +32,16 @@ class EnvelopeCipher:
         return SealedSecret(ciphertext, nonce, wrapped, self._provider.key_id)
 
     async def open(self, sealed: SealedSecret, context: bytes) -> bytes:
-        """Raises cryptography's InvalidTag if the ciphertext or context was changed, or
+        """Raises SecretCorruptError if the ciphertext or context was changed, or
         SecretUnsealError if the wrapping master key is not loaded."""
         try:
             data_key = await self._provider.unwrap(sealed.wrapped_data_key, sealed.data_key_id)
         except ValueError as exc:
-            raise SecretUnsealError(str(exc)) from exc
-        return AESGCM(data_key).decrypt(sealed.nonce, sealed.ciphertext, context)
+            # fixed text: the cause names the key id, which an API error must not echo
+            raise SecretUnsealError("Master key not loaded.") from exc
+        except InvalidUnwrap as exc:  # the stored wrapped key itself was damaged
+            raise SecretCorruptError("sealed value failed its integrity check") from exc
+        try:
+            return AESGCM(data_key).decrypt(sealed.nonce, sealed.ciphertext, context)
+        except InvalidTag as exc:  # services never import cryptography, so translate it here
+            raise SecretCorruptError("sealed value failed its integrity check") from exc

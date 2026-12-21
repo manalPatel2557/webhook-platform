@@ -5,9 +5,8 @@ import os
 from pathlib import Path
 
 import pytest
-from cryptography.exceptions import InvalidTag
 
-from webhooks.core.errors import SecretUnsealError
+from webhooks.core.errors import SecretCorruptError, SecretUnsealError
 from webhooks.domain.secrets import SealedSecret
 from webhooks.security.encryption import EnvelopeCipher
 from webhooks.security.key_provider.local import LocalKeyProvider
@@ -40,13 +39,24 @@ async def test_each_seal_uses_a_new_data_key_and_nonce() -> None:
 async def test_another_context_or_a_changed_byte_fails() -> None:
     cipher = _cipher()
     sealed = await cipher.seal(SECRET, CONTEXT)
-    with pytest.raises(InvalidTag):  # copied to another endpoint or version
+    with pytest.raises(SecretCorruptError):  # copied to another endpoint or version
         await cipher.open(sealed, b"ten_1/ep_2/1")
     flipped = bytes([sealed.ciphertext[0] ^ 1]) + sealed.ciphertext[1:]
-    with pytest.raises(InvalidTag):
+    with pytest.raises(SecretCorruptError):
         await cipher.open(
             SealedSecret(flipped, sealed.nonce, sealed.wrapped_data_key, sealed.data_key_id),
             CONTEXT,
+        )
+
+
+async def test_a_damaged_wrapped_data_key_is_corrupt_not_unloaded() -> None:
+    """P1-02: a changed wrapped key is permanent damage (dead-letter), not a missing master key."""
+    cipher = _cipher()
+    sealed = await cipher.seal(SECRET, CONTEXT)
+    wrapped = bytes([sealed.wrapped_data_key[0] ^ 1]) + sealed.wrapped_data_key[1:]
+    with pytest.raises(SecretCorruptError):
+        await cipher.open(
+            SealedSecret(sealed.ciphertext, sealed.nonce, wrapped, sealed.data_key_id), CONTEXT
         )
 
 

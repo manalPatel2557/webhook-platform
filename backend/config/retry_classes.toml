@@ -12,6 +12,7 @@ timeout = "long"
 redirect = "short"        # 3xx is never followed (FR-DEL-09)
 ssrf_blocked = "no_retry"
 key_unavailable = "long"  # master key not loaded: retries until restored or dead-letters
+unsealable = "no_retry"   # damaged sealed body/headers/config/secret: no retry can open it
 
 # Exact status codes win over the ranges below.
 [status]

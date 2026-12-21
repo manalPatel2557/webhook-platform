@@ -102,19 +102,9 @@ class PinnedTransport:
                     resp = await client.post(f"{self._proxy_url}/forward", json=payload)
             except (httpx.HTTPError, TimeoutError, OSError) as error:
                 return Outcome(_ms(began), _failure(error))
-        if resp.status_code >= 500:
+        if resp.status_code != 200:  # the proxy always answers 200; anything else is not its reply
             return Outcome(_ms(began), ErrorClass.CONNECT)
-        data: dict[str, Any] = resp.json()
-        err = ErrorClass(data["error"]) if data.get("error") else None
-        return Outcome(
-            int(data.get("latency_ms", _ms(began))),
-            err,
-            data.get("status_code"),
-            tuple(data.get("retry_after") or ()),
-            data.get("date"),
-            data.get("excerpt"),
-            data.get("response_headers"),
-        )
+        return _proxy_outcome(resp, began)
 
 
 class EgressResolver:
@@ -150,6 +140,35 @@ def serialize_outcome(outcome: Outcome) -> dict[str, Any]:
         "excerpt": outcome.excerpt,
         "response_headers": outcome.response_headers,
     }
+
+
+def _proxy_outcome(resp: httpx.Response, began: float) -> Outcome:
+    """Read the egress proxy's reply (the shape `serialize_outcome` writes). A reply that is not
+    that shape, or that claims success without a 2xx status, is a transport failure, never a
+    delivery: otherwise a wrong path or a box in front of the proxy marks the job delivered
+    (P1-01)."""
+    try:
+        data = resp.json()
+        err = ErrorClass(data["error"]) if data["error"] is not None else None
+        status = data["status_code"]
+        latency = data.get("latency_ms")
+        retry_after = tuple(str(v) for v in data.get("retry_after") or ())
+        date, excerpt, headers = (data.get(k) for k in ("date", "excerpt", "response_headers"))
+    except (ValueError, KeyError, TypeError, AttributeError):  # not JSON, not an object, ...
+        return Outcome(_ms(began), ErrorClass.CONNECT)
+    if err is None and not (type(status) is int and 200 <= status < 300):
+        return Outcome(_ms(began), ErrorClass.CONNECT)
+    if any(t is not None and not isinstance(t, str) for t in (date, excerpt, headers)):
+        return Outcome(_ms(began), ErrorClass.CONNECT)
+    return Outcome(
+        latency if type(latency) is int else _ms(began),
+        err,
+        status if type(status) is int else None,
+        retry_after,
+        date,
+        excerpt,
+        headers,
+    )
 
 
 async def _excerpt(response: httpx.Response) -> str | None:

@@ -587,3 +587,92 @@ On Kubernetes, `scripts/k8s-up.sh` deploys the current checkout when it is run a
    policy-controller, `admission-policy.yaml`, then `release.yaml`. The cluster then refuses unsigned images under our names.
 
 Compose builds its images locally and has no such check.
+
+## 11. Supabase as the database host (ADR-0039)
+
+Supabase runs PostgreSQL; everything else (auth, API keys, RLS, queue, migrations) stays ours. Only the
+database is used, never Supabase Auth or its REST API. **Not yet tried against a real project:** do steps 1 to 4 on a
+test project first and record what happened in ADR-0039.
+
+### 1. Create the project
+
+In the Supabase dashboard, create a project in the region the data may live in, and note:
+
+- the project ref (the `abcd...` part of `https://abcd....supabase.co`);
+- under **Connect**, the **Session pooler** host (`aws-0-<region>.pooler.supabase.com`, port 5432). Never the
+  transaction pooler on 6543: it breaks the worker's advisory lock;
+- the `postgres` password, kept in your password manager only;
+- under **Database settings**, the SSL certificate: download it, for example to `secrets/supabase-ca.crt`.
+
+### 2. Check what `postgres` may do, then create the database
+
+Every command below runs `psql` in a throwaway container. Set these in the shell first (not in `.env`):
+
+```sh
+export PGHOST=aws-0-<region>.pooler.supabase.com PGPORT=5432 PGSSLMODE=verify-full PGSSLROOTCERT=/ca.crt
+export PGUSER=postgres.<project-ref>
+read -rs PGPASSWORD; export PGPASSWORD   # the postgres password; not kept in shell history
+psql_sb() { docker run --rm -i -e PGHOST -e PGPORT -e PGSSLMODE -e PGSSLROOTCERT -e PGUSER -e PGPASSWORD \
+  -v "$PWD/secrets/supabase-ca.crt:/ca.crt:ro" postgres:16 psql -v ON_ERROR_STOP=1 "$@"; }
+```
+
+Preflight: every column must be `t`. If one is `f`, stop: `init-roles.sh` would fail, and ADR-0039 needs a new decision.
+
+```sh
+psql_sb -d postgres -c "SELECT r.rolcreaterole, r.rolcreatedb, r.rolbypassrls,
+  EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = 'pg_read_all_data'::regrole
+          AND m.member = r.oid AND m.admin_option) AS can_grant_read_all
+  FROM pg_roles r WHERE r.rolname = current_user"
+psql_sb -d postgres -c "SELECT version()"   # CI tests PostgreSQL 16; note a newer major
+psql_sb -d postgres -c "CREATE DATABASE webhooks"
+```
+
+### 3. Create the roles
+
+`init-roles.sh` makes the same roles as the local stack (C.5.4) and hands the `webhooks` database to `webhook_owner`.
+The three passwords come from `.env`; use long random ones without `@`, `:` or `/`, because they go into URLs.
+
+```sh
+set -a; . ./.env; set +a
+docker run --rm -e PGHOST -e PGPORT -e PGSSLMODE -e PGSSLROOTCERT -e PGPASSWORD \
+  -e POSTGRES_USER="$PGUSER" -e POSTGRES_DB=webhooks \
+  -e WEBHOOK_OWNER_PASSWORD -e WEBHOOK_APP_PASSWORD -e WEBHOOK_WORKER_PASSWORD \
+  -v "$PWD/secrets/supabase-ca.crt:/ca.crt:ro" -v "$PWD/infra/postgres/init-roles.sh:/init-roles.sh:ro" \
+  postgres:16 sh /init-roles.sh
+unset PGPASSWORD
+```
+
+Check that each role can sign in through the pooler (user names carry the project ref):
+
+```sh
+PGUSER=webhook_app.<project-ref> PGPASSWORD="$WEBHOOK_APP_PASSWORD" psql_sb -d webhooks -c "SELECT current_user"
+```
+
+### 4. Start the stack
+
+Add to `.env`:
+
+```sh
+SUPABASE_PROJECT_REF=<project-ref>
+SUPABASE_POOLER_HOST=aws-0-<region>.pooler.supabase.com
+SUPABASE_DB=webhooks
+SUPABASE_CA_FILE=./secrets/supabase-ca.crt
+```
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.supabase.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.supabase.yml logs migrate   # must end without an error
+```
+
+Then check `/healthz` and `/readyz` as for the local stack.
+
+### What changes for operators
+
+- **Backups:** the `backup` and `restore-check` services do not start. Supabase's plan decides the backups (daily on
+  paid plans, point-in-time recovery as an add-on; none to download on the free plan). The DR-11 restore drill restores
+  a Supabase backup into a new project and runs `check-secrets` against it. The master key (section 2) is still yours to keep.
+- **Connections:** the API and worker each open up to 10 connections per process. Keep the session pooler's pool size
+  (project settings) above the total, or requests wait for a connection.
+- **Free projects** pause after a week without use. Use a paid plan for anything with customers.
+- **Going back** to the local database: `pg_dump` the `webhooks` database as `webhook_owner` (with `--role webhook_backup`),
+  restore it as in section 1, and start without the override file.

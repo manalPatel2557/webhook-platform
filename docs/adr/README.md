@@ -45,6 +45,7 @@ copied into one file each as C.10 planned, so there is one copy to keep current 
 | 0036 | The cluster refuses unsigned release images (proposed) | [file](0036-signed-image-admission.md) |
 | 0037 | Cluster-only DNS for pods that need no public names (proposed) | [file](0037-cluster-only-dns.md) |
 | 0038 | OpenBao in the split stack: TLS, storage, unsealing (proposed) | [file](0038-openbao-in-the-split-stack.md) |
+| 0039 | Supabase as a managed PostgreSQL host: database only, session pooler (accepted, not yet tried) | [file](0039-supabase-as-managed-postgres.md) |
 
 ## Decisions made during the build
 
@@ -74,3 +75,4 @@ copied into one file each as C.10 planned, so there is one copy to keep current 
 | 0036 | Signed-image admission for release deployments, in [its own file](0036-signed-image-admission.md) | There | There | Proposed |
 | 0037 | Cluster-only DNS for pods that need no public names, in [its own file](0037-cluster-only-dns.md) | There | There | Proposed |
 | 0038 | OpenBao in the split stack: TLS, storage, unsealing, in [its own file](0038-openbao-in-the-split-stack.md) | There | There | Proposed |
+| 0039 | Supabase as a managed PostgreSQL host, in [its own file](0039-supabase-as-managed-postgres.md) | There | There | Accepted |

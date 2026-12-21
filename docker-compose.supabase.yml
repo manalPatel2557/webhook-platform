@@ -1,0 +1,48 @@
+# Supabase as the PostgreSQL host (ADR-0039, CR-30). Use it on top of the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.supabase.yml up -d
+# The local postgres, backup and restore-check services do not start (profile "local-db"); every
+# process signs in with its own role (webhook_owner, webhook_app, webhook_worker) through Supabase's
+# SESSION pooler, port 5432. Never the transaction pooler (6543): it moves a session between server
+# connections, which breaks the worker's session advisory lock (db/session.py).
+# TLS: verify-full against Supabase's CA file (SUPABASE_CA_FILE), so a wrong host cannot pass.
+# Set up the roles first: docs/operator-guide.md, section 11.
+
+x-supabase-env: &supabase_env
+  PGSSLROOTCERT: /run/secrets/supabase_ca  # asyncpg reads the CA for ssl=verify-full from here
+
+services:
+  postgres:
+    profiles: ["local-db"]
+  backup:  # Supabase takes the backups (its plan decides how many and whether PITR is on)
+    profiles: ["local-db"]
+  restore-check:
+    profiles: ["local-db"]
+
+  migrate:
+    environment:
+      <<: *supabase_env
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner.${SUPABASE_PROJECT_REF:?set SUPABASE_PROJECT_REF}:${WEBHOOK_OWNER_PASSWORD}@${SUPABASE_POOLER_HOST:?set SUPABASE_POOLER_HOST}:5432/${SUPABASE_DB:-webhooks}?ssl=verify-full
+    secrets: [supabase_ca]
+    depends_on: !reset {}
+
+  partitions:
+    environment:
+      <<: *supabase_env
+      WEBHOOK_OWNER_DATABASE_URL: postgresql+asyncpg://webhook_owner.${SUPABASE_PROJECT_REF}:${WEBHOOK_OWNER_PASSWORD}@${SUPABASE_POOLER_HOST}:5432/${SUPABASE_DB:-webhooks}?ssl=verify-full
+    secrets: [supabase_ca]
+
+  api:
+    environment:
+      <<: *supabase_env
+      WEBHOOK_APP_DATABASE_URL: postgresql+asyncpg://webhook_app.${SUPABASE_PROJECT_REF}:${WEBHOOK_APP_PASSWORD}@${SUPABASE_POOLER_HOST}:5432/${SUPABASE_DB:-webhooks}?ssl=verify-full
+    secrets: [supabase_ca]
+
+  worker:
+    environment:
+      <<: *supabase_env
+      WEBHOOK_WORKER_DATABASE_URL: postgresql+asyncpg://webhook_worker.${SUPABASE_PROJECT_REF}:${WEBHOOK_WORKER_PASSWORD}@${SUPABASE_POOLER_HOST}:5432/${SUPABASE_DB:-webhooks}?ssl=verify-full
+    secrets: [supabase_ca]
+
+secrets:
+  supabase_ca:  # the "SSL certificate" from the project's Database settings page
+    file: ${SUPABASE_CA_FILE:?set SUPABASE_CA_FILE}
